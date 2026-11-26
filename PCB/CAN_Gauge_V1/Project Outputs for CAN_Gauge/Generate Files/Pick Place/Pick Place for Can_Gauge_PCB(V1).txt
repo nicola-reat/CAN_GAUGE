@@ -1,12 +1,12 @@
 Altium Designer Pick and Place Locations
-C:\Users\Reatn\Desktop\Progetti\CAN_GAUGE\PCB\CAN_Gauge\Project Outputs for CAN_Gauge\Generate Files\Pick Place\Pick Place for Can_Gauge_PCB(V1).txt
+C:\Git\CAN_GAUGE\PCB\CAN_Gauge_V1\Project Outputs for CAN_Gauge\Generate Files\Pick Place\Pick Place for Can_Gauge_PCB(V1).txt
 
 ========================================================================================================================
 File Design Information:
 
-Date:       22/09/26
-Time:       12:19
-Revision:   7d5c02dae85f325bb8350f9eef82b54fe8addd38
+Date:       26/11/26
+Time:       11:05
+Revision:   Not in VersionControl
 Variant:    V1
 Units used: mm
 
@@ -21,11 +21,11 @@ U4         TLV900             TopLayer    SOT95P280X145-5N             -2.2860  
 U3         TJA1051TK/3,118    TopLayer    SON65P300X300X100-9N-D       -12.7000     -5.7150      270      "CAN HIGH-SPEED CAN TRANSCEIVER 3.3V / 5V Pin VIO"                                                                              
 U2         TLV75530PDBVR      TopLayer    SOT95P280X145-5N             20.0660      11.4300      90       "LDO Voltage Regulators 500-mA high-PSRR low-IQ low-dropout voltage regulator with enable"                                      
 U1         "DC DC"            TopLayer    SOT95P280X145-6N             14.9860      -3.6830      0        "4-V to 36-V, 600-mA synchronous step-down converter"                                                                           
-DTR        Test_Point         TopLayer    TP_c200                      9.6000       23.5000      0        "Test Poin"                                                                                                                     
-RX         Test_Point         TopLayer    TP_c200                      4.8000       24.4000      0        "Test Poin"                                                                                                                     
-TX         Test_Point         TopLayer    TP_c200                      0.0000       25.3000      0        "Test Poin"                                                                                                                     
-RTS        Test_Point         TopLayer    TP_c200                      -4.8000      24.4000      0        "Test Poin"                                                                                                                     
-GND        Test_Point         TopLayer    TP_c200                      -9.6000      23.5000      0        "Test Poin"                                                                                                                     
+TP5        Test_Point         TopLayer    TP_c200                      9.6000       23.5000      0        "Test Poin"                                                                                                                     
+TP4        Test_Point         TopLayer    TP_c200                      4.8000       24.4000      0        "Test Poin"                                                                                                                     
+TP3        Test_Point         TopLayer    TP_c200                      0.0000       25.3000      0        "Test Poin"                                                                                                                     
+TP2        Test_Point         TopLayer    TP_c200                      -4.8000      24.4000      0        "Test Poin"                                                                                                                     
+TP1        Test_Point         TopLayer    TP_c200                      -9.6000      23.5000      0        "Test Poin"                                                                                                                     
 SW1        "Switch SPDT"      TopLayer    SW_CJS-1200TA                -10.7950     -19.9390     180      ""                                                                                                                              
 R20        Resistor           BottomLayer RESC1608X06M                 -2.4130      -17.6530     0        ""                                                                                                                              
 R19        Resistor           BottomLayer RESC1608X06M                 2.5400       -17.6530     180      ""                                                                                                                              

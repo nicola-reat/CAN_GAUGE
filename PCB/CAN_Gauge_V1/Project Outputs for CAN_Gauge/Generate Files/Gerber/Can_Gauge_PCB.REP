@@ -204,10 +204,10 @@ Used DCodes :
 *************************************************************
 
 *************************************************************
-Generating : Int2 
+Generating : Int2
       File : Can_Gauge_PCB.G2
 
-    Adding Layer      : Int2 
+    Adding Layer      : Int2
 
     Adding Layer      : Multi-Layer
 
@@ -224,10 +224,10 @@ Used DCodes :
 *************************************************************
 
 *************************************************************
-Generating : Int1 
+Generating : Int1
       File : Can_Gauge_PCB.G1
 
-    Adding Layer      : Int1 
+    Adding Layer      : Int1
 
     Adding Layer      : Multi-Layer
 
@@ -238,7 +238,7 @@ Used DCodes :
     D45
     D46
     D47
-    D48
+    D49
     D52
 *************************************************************
 
