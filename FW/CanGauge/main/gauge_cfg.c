@@ -1,5 +1,5 @@
 /*
- * gauge_cfg.c - texts, display options and frame period of the gauge (see gauge_cfg.h)
+ * gauge_cfg.c - texts, display options, brightness and frame period of the gauge (see gauge_cfg.h)
  */
 
 #include <string.h>
@@ -20,6 +20,7 @@ static char s_name[GAUGE_NAME_MAX + 1] = GAUGE_DEF_NAME;
 static char s_unit[GAUGE_UNIT_MAX + 1] = GAUGE_DEF_UNIT;
 static int  s_decimals   = GAUGE_DEF_DECIMALS;
 static int  s_fault_mode = GAUGE_DEF_FAULT_MODE;
+static int  s_brightness = GAUGE_DEF_BRIGHTNESS;
 static int  s_period_ms  = GAUGE_DEF_PERIOD_MS;
 
 // A text is valid if it is not longer than "max" bytes and has no control
@@ -57,6 +58,7 @@ void gauge_cfg_get_unit(char *out, size_t n)
 
 int gauge_cfg_get_decimals(void)   { return s_decimals; }
 int gauge_cfg_get_fault_mode(void) { return s_fault_mode; }
+int gauge_cfg_get_brightness(void) { return s_brightness; }
 int gauge_cfg_get_period_ms(void)  { return s_period_ms; }
 
 /* ---------- Set (used at once, not saved) ---------- */
@@ -93,6 +95,13 @@ esp_err_t gauge_cfg_set_fault_mode(int m)
     return ESP_OK;
 }
 
+esp_err_t gauge_cfg_set_brightness(int pct)
+{
+    if (pct < GAUGE_BRIGHTNESS_MIN || pct > GAUGE_BRIGHTNESS_MAX) return ESP_ERR_INVALID_ARG;
+    s_brightness = pct;
+    return ESP_OK;
+}
+
 esp_err_t gauge_cfg_set_period_ms(int ms)
 {
     if (ms < GAUGE_PERIOD_MIN_MS || ms > GAUGE_PERIOD_MAX_MS) return ESP_ERR_INVALID_ARG;
@@ -124,14 +133,16 @@ static void load_settings(void)
         gauge_cfg_set_decimals(v);
     if (nvs_get_u8(h, "fmode", &v) == ESP_OK)
         gauge_cfg_set_fault_mode(v);
+    if (nvs_get_u8(h, "bl", &v) == ESP_OK)
+        gauge_cfg_set_brightness(v);
 
     uint16_t per = 0;
     if (nvs_get_u16(h, "per", &per) == ESP_OK)
         gauge_cfg_set_period_ms(per);
 
     nvs_close(h);
-    ESP_LOGI(TAG, "Loaded: name '%s', unit '%s', %d decimals, fault mode %d, period %d ms",
-             s_name, s_unit, s_decimals, s_fault_mode, s_period_ms);
+    ESP_LOGI(TAG, "Loaded: name '%s', unit '%s', %d decimals, fault mode %d, brightness %d %%, period %d ms",
+             s_name, s_unit, s_decimals, s_fault_mode, s_brightness, s_period_ms);
 }
 
 esp_err_t gauge_cfg_start(void)
@@ -162,6 +173,7 @@ esp_err_t gauge_cfg_save(void)
     if (e == ESP_OK) e = nvs_set_str(h, "unit", unit);
     if (e == ESP_OK) e = nvs_set_u8(h, "dec", (uint8_t)s_decimals);
     if (e == ESP_OK) e = nvs_set_u8(h, "fmode", (uint8_t)s_fault_mode);
+    if (e == ESP_OK) e = nvs_set_u8(h, "bl", (uint8_t)s_brightness);
     if (e == ESP_OK) e = nvs_set_u16(h, "per", (uint16_t)s_period_ms);
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
@@ -174,6 +186,7 @@ esp_err_t gauge_cfg_reset_defaults(void)
     gauge_cfg_set_unit(GAUGE_DEF_UNIT);
     gauge_cfg_set_decimals(GAUGE_DEF_DECIMALS);
     gauge_cfg_set_fault_mode(GAUGE_DEF_FAULT_MODE);
+    gauge_cfg_set_brightness(GAUGE_DEF_BRIGHTNESS);
     gauge_cfg_set_period_ms(GAUGE_DEF_PERIOD_MS);
 
     nvs_handle_t h;

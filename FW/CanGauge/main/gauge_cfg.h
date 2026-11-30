@@ -3,7 +3,7 @@
 #include "esp_err.h"
 
 /*
- * gauge_cfg.h - texts, display options and frame period of the gauge, saved in NVS
+ * gauge_cfg.h - texts, display options, brightness and frame period of the gauge, saved in NVS
  * ====================================================================================
  *
  * The same firmware runs on every gauge: what makes one board "FUEL, in
@@ -16,6 +16,8 @@
  *   fault mode   what to show while the sensor is in fault:
  *                GAUGE_FAULT_DASHES = "- - -" blinking
  *                GAUGE_FAULT_LAST   = the last valid value
+ *   brightness   backlight of the display, percent (5..100). The minimum is
+ *                above 0 so the display can never be switched off by mistake.
  *   period       time between two sensor frames on the CAN bus, in ms (20..500)
  *                (it is a CAN setting, kept here with the other saved values)
  *
@@ -30,6 +32,9 @@
 #define GAUGE_DEF_UNIT        "L"
 #define GAUGE_DEF_DECIMALS    1
 #define GAUGE_DEF_FAULT_MODE  0
+#define GAUGE_DEF_BRIGHTNESS  80     // backlight, percent
+#define GAUGE_BRIGHTNESS_MIN  5
+#define GAUGE_BRIGHTNESS_MAX  100
 #define GAUGE_DEF_PERIOD_MS   100    // period of the sensor CAN frame
 #define GAUGE_PERIOD_MIN_MS   20
 #define GAUGE_PERIOD_MAX_MS   500
@@ -39,22 +44,24 @@ typedef enum { GAUGE_FAULT_DASHES = 0, GAUGE_FAULT_LAST = 1 } gauge_fault_mode_t
 // Loads the saved values (the defaults stay if nothing is saved).
 esp_err_t gauge_cfg_start(void);
 
-// Copy the text in "out" (always ends with 0).
+// Read a value. The text functions copy the text in "out" (always ends with 0).
 void gauge_cfg_get_name(char *out, size_t n);
 void gauge_cfg_get_unit(char *out, size_t n);
 int  gauge_cfg_get_decimals(void);
 int  gauge_cfg_get_fault_mode(void);
-int  gauge_cfg_get_period_ms(void);        // period of the sensor CAN frame
+int  gauge_cfg_get_brightness(void);           // backlight, percent
+int  gauge_cfg_get_period_ms(void);            // period of the sensor CAN frame,
 
 // Change a value (used at once, NOT saved). ESP_ERR_INVALID_ARG if not valid.
 esp_err_t gauge_cfg_set_name(const char *s);
 esp_err_t gauge_cfg_set_unit(const char *s);
 esp_err_t gauge_cfg_set_decimals(int d);
 esp_err_t gauge_cfg_set_fault_mode(int m);
-esp_err_t gauge_cfg_set_period_ms(int ms); // GAUGE_PERIOD_MIN_MS..GAUGE_PERIOD_MAX_MS
+esp_err_t gauge_cfg_set_brightness(int pct);   // GAUGE_BRIGHTNESS_MIN..GAUGE_BRIGHTNESS_MAX
+esp_err_t gauge_cfg_set_period_ms(int ms);     // GAUGE_PERIOD_MIN_MS..GAUGE_PERIOD_MAX_MS
 
-// Writes the current values in the permanent memory.
+// Writes the current values in the permanent memory (PARAM_SAVE).
 esp_err_t gauge_cfg_save(void);
 
-// Factory values; the saved ones are erased.
+// Factory values (PARAM_RESET); the saved ones are erased.
 esp_err_t gauge_cfg_reset_defaults(void);

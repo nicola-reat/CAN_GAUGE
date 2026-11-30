@@ -21,8 +21,8 @@
  *               fault and alarm flags.
  *   PARAMETERS  the PC reads and writes the settings of the board: sensor
  *               filter, fault limits, calibration table, node ID, bus speed, texts of
- *               the display (name, unit, decimals, fault mode), alarms and
- *               period of the sensor frame.
+ *               the display (name, unit, decimals, fault mode), brightness,
+ *               alarms and period of the sensor frame.
  *   BUS CHECK   can_node_bus_ok() tells main.c whether the bus works, so a new
  *               firmware is confirmed only when it can be updated again.
  *
@@ -524,6 +524,10 @@ static void do_reboot(void)
 // of this one. This keeps the CAN code free of any display code.
 __attribute__((weak)) void board_identify(bool on) { (void)on; }
 
+// Brightness of the display, percent. Same "weak" mechanism as board_identify():
+// the real version is in main.c, next to the code that switches the backlight on.
+__attribute__((weak)) void board_set_brightness(int pct) { (void)pct; }
+
 static esp_timer_handle_t s_ident_timer = NULL;   // periodic timer, created on first use
 static int s_ident_count = 0;                     // ticks left (16 ticks * 250 ms = 4 s)
 
@@ -843,6 +847,9 @@ static void on_param_read(const twai_message_t *m)
     case CANUPD_PAR_SENSOR_PERIOD:
         send_param_value(param, 0, (uint32_t)gauge_cfg_get_period_ms());
         break;
+    case CANUPD_PAR_BRIGHTNESS:
+        send_param_value(param, 0, (uint32_t)gauge_cfg_get_brightness());
+        break;
     default:
         send_param_ack(CANUPD_CMD_PARAM_READ, param, CANUPD_ST_UNKNOWN);
         break;
@@ -970,6 +977,11 @@ static void on_param_write(const twai_message_t *m)
     case CANUPD_PAR_SENSOR_PERIOD:
         err = gauge_cfg_set_period_ms((int)value);
         break;
+    case CANUPD_PAR_BRIGHTNESS:
+        err = gauge_cfg_set_brightness((int)value);
+        if (err == ESP_OK)
+            board_set_brightness(gauge_cfg_get_brightness());   // visible at once
+        break;
     default:
         send_param_ack(CANUPD_CMD_PARAM_WRITE, param, CANUPD_ST_UNKNOWN);
         return;
@@ -1008,6 +1020,7 @@ static void on_param_reset(void)
         e = gauge_cfg_reset_defaults();
     if (e == ESP_OK)
         e = gauge_alarm_reset_defaults();
+    board_set_brightness(gauge_cfg_get_brightness());         // factory brightness, at once
     send_param_ack(CANUPD_CMD_PARAM_RESET, 0, e == ESP_OK ? CANUPD_ST_OK : CANUPD_ST_FLASH);
 }
 

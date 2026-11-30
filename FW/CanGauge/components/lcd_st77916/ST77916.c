@@ -23,8 +23,8 @@
  *
  * Backlight
  *   LEDC low speed timer 0, 13-bit resolution, 5 kHz. Set_Backlight() takes a
- *   brightness in percent (0 = off, 100 = maximum). LCD_Backlight is the
- *   brightness used by app_main() at start-up.
+ *   brightness in percent (0 = off, 100 = maximum). The brightness used at
+ *   start-up is a setting of the gauge (gauge_cfg), applied by app_main().
  *
  * Origin
  *   Based on the Waveshare ESP32-S3 1.85" example, adapted to the pins of the
@@ -372,8 +372,6 @@ void ST77916_Init(void)
 }
 
 /* ---------- Backlight ---------- */
-
-uint8_t LCD_Backlight = 80;                          // brightness set by app_main(), percent
 
 static ledc_channel_config_t ledc_channel;
 

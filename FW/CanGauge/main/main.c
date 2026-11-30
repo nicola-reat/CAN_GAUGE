@@ -14,14 +14,15 @@
  *     - check of a new firmware (app rollback): it is confirmed only when CAN,
  *       sensor and display are working, otherwise the previous one is restored.
  *
- *   board_identify() is also defined here: it is called by can_node.c when
- *   the "Identify board" button of BusWrench is pressed.
+ *   board_identify() and board_set_brightness() are also defined here: they
+ *   are called by can_node.c for the "Identify board" button of BusWrench and
+ *   when the brightness parameter is written.
  *
  * Modules
  *   can_node.c       CAN protocol with BusWrench (scan, update, details,
  *                    actions, parameters) and periodic sensor frame
  *   adc_sensor.c     reading, filtering and calibration of the 0-5 V input
- *   gauge_cfg.c      name, unit, decimals and fault mode of the display
+ *   gauge_cfg.c      name, unit, decimals, fault mode and brightness of the display
  *   gauge_alarm.c    low, very low and high alarms
  *   gauge_display.c  ring of segments, values and colors on the screen
  */
@@ -36,7 +37,7 @@
 #include "ui.h"                     // SquareLine export: ui_init()
 #include "can_node.h"               // can_node_start(), can_node_bus_ok()
 #include "adc_sensor.h"             // adc_sensor_start(), adc_sensor_get_mv()
-#include "gauge_cfg.h"              // gauge_cfg_get_name(), shown by board_identify()
+#include "gauge_cfg.h"              // gauge_cfg_get_name(), gauge_cfg_get_brightness()
 #include "gauge_display.h"          // gauge_display_start(), gauge_display_sweep()
 
 static const char *TAG = "main";
@@ -46,6 +47,22 @@ static const char *TAG = "main";
 #define FIRST_FRAME_MS     100      // time left to the LVGL task for the first frame
 #define FADE_STEP          4        // backlight step of the fade-in, percent
 #define FADE_STEP_MS       10       // time per step (one FreeRTOS tick at 100 Hz)
+
+/* ---------- Brightness (BusWrench "Luminosità del display") ---------- */
+
+// Set by app_main() at the end of the fade-in of the backlight. Before that a
+// new brightness is only stored: the fade-in reads it and ends on it, so the
+// two never fight over the backlight.
+static volatile bool s_backlight_on = false;
+
+// Applies a new brightness, percent. Called by can_node.c when the brightness
+// parameter is written or the factory values are restored. It replaces the
+// empty weak version defined in can_node.c.
+void board_set_brightness(int pct)
+{
+    if (s_backlight_on)
+        Set_Backlight((uint8_t)pct);
+}
 
 /* ---------- Identify (BusWrench "Identify board") ---------- */
 
@@ -191,12 +208,15 @@ void app_main(void)
     // Give the LVGL task time to draw the first frame and send it to the
     // panel, then switch the backlight on with a short fade-in.
     vTaskDelay(pdMS_TO_TICKS(FIRST_FRAME_MS));
-    for (int b = 0; b < LCD_Backlight; b += FADE_STEP) {
+    // The target is read at every step: if BusWrench changes the brightness
+    // during the fade-in, the fade simply ends on the new value.
+    for (int b = 0; b < gauge_cfg_get_brightness(); b += FADE_STEP) {
         Set_Backlight(b);
         vTaskDelay(pdMS_TO_TICKS(FADE_STEP_MS));
     }
-    Set_Backlight(LCD_Backlight);
-    ESP_LOGI(TAG, "Backlight on (%u %%)", LCD_Backlight);
+    s_backlight_on = true;
+    Set_Backlight(gauge_cfg_get_brightness());
+    ESP_LOGI(TAG, "Backlight on (%d %%)", gauge_cfg_get_brightness());
 
     // Power-on sweep of the ring, now that the screen is visible.
     lvgl_port_lock(0);
