@@ -39,7 +39,7 @@
 #include "adc_sensor.h"             // adc_sensor_start(), adc_sensor_get_mv()
 #include "gauge_cfg.h"              // gauge_cfg_get_name(), gauge_cfg_get_brightness()
 #include "gauge_display.h"          // gauge_display_start(), gauge_display_sweep()
-
+#include "update_screen.h"          // update_screen_start(): firmware update on the display
 static const char *TAG = "main";
 
 #define CONFIRM_TIMEOUT_MS 120000   // time given to a new firmware to prove it works
@@ -184,7 +184,12 @@ void app_main(void)
     const lvgl_port_display_cfg_t disp_cfg = {
         .io_handle     = lcd_get_panel_io_handle(),
         .panel_handle  = lcd_get_panel_handle(),
-        .buffer_size   = EXAMPLE_LCD_WIDTH * 40,            // draw buffer: 40 lines
+        // Draw buffer: 64 lines, taller than the biggest text (Montserrat 48), so
+        // a number that changes is drawn and sent to the panel in one piece.
+        // With fewer lines it is sent in two strips: while a firmware update
+        // erases the flash the CPU stops for a few ms between the strips, and
+        // half of the old number stays visible for a moment.
+        .buffer_size   = EXAMPLE_LCD_WIDTH * 64,
         .double_buffer = true,                              // draw one buffer while the other is sent
         .hres          = EXAMPLE_LCD_WIDTH,
         .vres          = EXAMPLE_LCD_HEIGHT,
@@ -202,6 +207,7 @@ void app_main(void)
     lvgl_port_lock(0);
     ui_init();
     gauge_display_start();
+    update_screen_start();          // hidden until BusWrench starts an update
     lvgl_port_unlock();
     s_ui_ready = true;
 

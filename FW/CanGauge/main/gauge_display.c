@@ -344,7 +344,7 @@ static void display_tick(lv_timer_t *t)
     if (!valid && !show_last) {
         set_text(ui_LabelPercent, (fault && !blink_on) ? "" : "- - -");
         set_text(ui_LabelLiters, "");
-        set_text(ui_LabelWarn, fault ? "SENSORE GUASTO" : "");
+        set_text(ui_LabelWarn, fault ? "SENSOR FAULT" : "");
         set_colors(COL_WHITE, COL_RED, fault ? COL_RED : COL_ICON);
         show_ring(fault ? SEG_N : 0, blink_on ? COL_RED : COL_RED_DIM);
         return;
@@ -366,14 +366,14 @@ static void display_tick(lv_timer_t *t)
     bool        blink = false;
 
     if (flags & GAUGE_ALARM_FLAG_LOW_CRIT) {
-        col = COL_RED;    warn = "RISERVA";       blink = true;
+        col = COL_RED;    warn = "VERY LOW";      blink = true;
     } else if (flags & GAUGE_ALARM_FLAG_HIGH) {
-        col = COL_RED;    warn = "LIVELLO ALTO";  blink = true;
+        col = COL_RED;    warn = "HIGH LEVEL";    blink = true;
     } else if (flags & GAUGE_ALARM_FLAG_LOW) {
-        col = COL_ORANGE; warn = "LIVELLO BASSO";
+        col = COL_ORANGE; warn = "LOW LEVEL";
     }
     if (show_last)
-        warn = "SENSORE GUASTO";                            // value shown, but not reliable
+        warn = "SENSOR FAULT";                              // value shown, but not reliable
 
     // Texts.
     char buf[24];

@@ -42,6 +42,8 @@
  *   The running firmware is never touched while a new one is received: the data
  *   goes to the other partition. If anything goes wrong (cable unplugged, wrong
  *   CRC, timeout) the update is cancelled and the board keeps working.
+ *   The phase and the progress of the update are stored for the display
+ *   (can_node_get_update()); the CAN task never waits for the display.
  *
  * Frame IDs (see can_update_proto.h)
  *   0x500 + node   sensor value, sent by this board every period (100 ms default)
@@ -239,6 +241,12 @@ static struct {
     bool     overflow;             // more data than a block: the block is invalid
     int64_t  last_ms;              // time of the last update frame (for the timeout)
 } s_upd;
+
+// State of the update for the display (see can_node_get_update()). It is
+// written by the CAN task and read by the display task: a spinlock keeps the
+// copy consistent. Kept apart from s_upd, which only the CAN task uses.
+static portMUX_TYPE     s_show_mux = portMUX_INITIALIZER_UNLOCKED;
+static can_upd_status_t s_show;
 
 /* ---------- Helpers ---------- */
 
@@ -585,6 +593,41 @@ static void do_rollback(void)
 //   then, for each block of 256 bytes: 32 DATA frames + BLOCK_END -> BLOCK_ACK
 //   at the end: FINISH -> FINISH_ACK, and the board restarts.
 
+// Stores a new phase of the update for the display. "error" is used only with
+// CAN_UPD_FAILED. The start and end times are taken here.
+static void show_phase(can_upd_phase_t phase, can_upd_error_t error)
+{
+    portENTER_CRITICAL(&s_show_mux);
+    s_show.phase = phase;
+    s_show.error = error;
+    if (phase == CAN_UPD_RECEIVING) {
+        s_show.done     = 0;
+        s_show.total    = s_upd.total_size;
+        s_show.start_ms = now_ms();
+        s_show.node_id  = NODE_ID;
+        strncpy(s_show.part, s_upd.part->label, sizeof(s_show.part) - 1);
+        s_show.part[sizeof(s_show.part) - 1] = 0;
+    } else if (phase == CAN_UPD_DONE || phase == CAN_UPD_FAILED) {
+        s_show.end_ms = now_ms();
+    }
+    portEXIT_CRITICAL(&s_show_mux);
+}
+
+// Stores the number of bytes written so far, after every block.
+static void show_progress(uint32_t done)
+{
+    portENTER_CRITICAL(&s_show_mux);
+    s_show.done = done;
+    portEXIT_CRITICAL(&s_show_mux);
+}
+
+void can_node_get_update(can_upd_status_t *out)
+{
+    portENTER_CRITICAL(&s_show_mux);
+    *out = s_show;
+    portEXIT_CRITICAL(&s_show_mux);
+}
+
 // Cancels the update in progress (the running firmware is never touched).
 static void upd_abort(void)
 {
@@ -593,6 +636,15 @@ static void upd_abort(void)
     s_upd.state = UPD_IDLE;
     s_upd.buf_len = 0;
     s_upd.overflow = false;
+}
+
+// Cancels the update in progress and tells the display why. Nothing is shown
+// when no update was running.
+static void upd_fail(can_upd_error_t why)
+{
+    if (s_upd.state == UPD_RECEIVING)
+        show_phase(CAN_UPD_FAILED, why);
+    upd_abort();
 }
 
 // BEGIN: the PC announces the size of the file.
@@ -639,6 +691,7 @@ static void on_crc(const twai_message_t *m)
     s_upd.overflow = false;
 
     ESP_LOGI(TAG, "Update started: %lu bytes -> %s", (unsigned long)s_upd.total_size, s_upd.part->label);
+    show_phase(CAN_UPD_RECEIVING, CAN_UPD_ERR_NONE);
     send_status(CANUPD_MSG_BEGIN_ACK, CANUPD_ST_OK);
 }
 
@@ -687,7 +740,7 @@ static void on_block_end(const twai_message_t *m)
     esp_err_t err = esp_ota_write(s_upd.handle, s_upd.buf, len);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
-        upd_abort();
+        upd_fail(CAN_UPD_ERR_FLASH);
         send_block_ack(block, CANUPD_ST_FLASH);
         return;
     }
@@ -697,6 +750,7 @@ static void on_block_end(const twai_message_t *m)
     s_upd.written += len;
     s_upd.next_block++;
     s_upd.buf_len = 0;
+    show_progress(s_upd.written);
     send_block_ack(block, CANUPD_ST_OK);
 }
 
@@ -711,15 +765,17 @@ static void on_finish(void)
     // All bytes received and CRC equal to the one announced by the PC?
     if (s_upd.written != s_upd.total_size || s_upd.running_crc != s_upd.expected_crc) {
         ESP_LOGE(TAG, "Final check failed (size or CRC)");
-        upd_abort();
+        upd_fail(CAN_UPD_ERR_CHECK);
         send_status(CANUPD_MSG_FINISH_ACK, CANUPD_ST_INVALID);
         return;
     }
 
+    show_phase(CAN_UPD_VERIFYING, CAN_UPD_ERR_NONE);
     esp_err_t err = esp_ota_end(s_upd.handle);      // also checks the image itself
     s_upd.state = UPD_IDLE;
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_end failed: %s", esp_err_to_name(err));
+        show_phase(CAN_UPD_FAILED, CAN_UPD_ERR_CHECK);
         send_status(CANUPD_MSG_FINISH_ACK, CANUPD_ST_INVALID);
         return;
     }
@@ -728,13 +784,17 @@ static void on_finish(void)
     err = esp_ota_set_boot_partition(s_upd.part);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "set_boot_partition failed: %s", esp_err_to_name(err));
+        show_phase(CAN_UPD_FAILED, CAN_UPD_ERR_FLASH);
         send_status(CANUPD_MSG_FINISH_ACK, CANUPD_ST_FLASH);
         return;
     }
 
     ESP_LOGI(TAG, "Update OK, restarting...");
+    show_phase(CAN_UPD_DONE, CAN_UPD_ERR_NONE);
     send_status(CANUPD_MSG_FINISH_ACK, CANUPD_ST_OK);
-    vTaskDelay(pdMS_TO_TICKS(300));                 // let the answer leave the bus
+    // Let the answer leave the bus and leave "UPDATE OK" on the display for a
+    // moment. BusWrench scans again only 4 seconds later.
+    vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
 }
 
@@ -1126,12 +1186,12 @@ static void can_task(void *arg)
                 s_upd.last_ms = now_ms();
                 switch (rx.data[0]) {
                 case CANUPD_CMD_SCAN:       send_info();                                  break;
-                case CANUPD_CMD_ENTER_BOOT: upd_abort(); send_status(CANUPD_MSG_BOOT_ACK, CANUPD_ST_OK); break;
+                case CANUPD_CMD_ENTER_BOOT: upd_fail(CAN_UPD_ERR_CANCELLED); send_status(CANUPD_MSG_BOOT_ACK, CANUPD_ST_OK); break;
                 case CANUPD_CMD_BEGIN:      on_begin(&rx);                                break;
                 case CANUPD_CMD_CRC:        on_crc(&rx);                                  break;
                 case CANUPD_CMD_BLOCK_END:  on_block_end(&rx);                            break;
                 case CANUPD_CMD_FINISH:     on_finish();                                  break;
-                case CANUPD_CMD_ABORT:      upd_abort();                                  break;
+                case CANUPD_CMD_ABORT:      upd_fail(CAN_UPD_ERR_CANCELLED);              break;
                 case CANUPD_CMD_DETAILS:    send_details();                               break;
                 case CANUPD_CMD_REBOOT:     do_reboot();                                  break;
                 case CANUPD_CMD_IDENTIFY:   do_identify();                                break;
@@ -1150,7 +1210,7 @@ static void can_task(void *arg)
         // Update abandoned (cable unplugged, PC closed): give up after 10 seconds.
         if (s_upd.state != UPD_IDLE && now_ms() - s_upd.last_ms > 10000) {
             ESP_LOGW(TAG, "Update timeout, cancelled");
-            upd_abort();
+            upd_fail(CAN_UPD_ERR_TIMEOUT);
         }
 
         if (now_ms() - last_hb >= 1000) {            // heartbeat every second
