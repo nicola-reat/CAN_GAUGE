@@ -1,5 +1,5 @@
 /*
- * gauge_cfg.c - texts, display options, brightness and frame period of the gauge (see gauge_cfg.h)
+ * gauge_cfg.c - texts, icon, display options, brightness and frame period of the gauge (see gauge_cfg.h)
  */
 
 #include <string.h>
@@ -8,6 +8,7 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "gauge_cfg.h"
+#include "gauge_icons.h"    // GAUGE_ICON_COUNT
 
 static const char *TAG = "gauge_cfg";
 
@@ -18,6 +19,7 @@ static const char *TAG = "gauge_cfg";
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static char s_name[GAUGE_NAME_MAX + 1] = GAUGE_DEF_NAME;
 static char s_unit[GAUGE_UNIT_MAX + 1] = GAUGE_DEF_UNIT;
+static int  s_icon       = GAUGE_DEF_ICON;
 static int  s_decimals   = GAUGE_DEF_DECIMALS;
 static int  s_fault_mode = GAUGE_DEF_FAULT_MODE;
 static int  s_brightness = GAUGE_DEF_BRIGHTNESS;
@@ -38,6 +40,7 @@ static bool valid_text(const char *s, size_t max)
 
 /* ---------- Get ---------- */
 
+// Copies the name in "out" (at most n - 1 bytes, always ends with 0).
 void gauge_cfg_get_name(char *out, size_t n)
 {
     if (!out || n == 0) return;
@@ -47,6 +50,7 @@ void gauge_cfg_get_name(char *out, size_t n)
     portEXIT_CRITICAL(&s_mux);
 }
 
+// Copies the unit in "out" (at most n - 1 bytes, always ends with 0).
 void gauge_cfg_get_unit(char *out, size_t n)
 {
     if (!out || n == 0) return;
@@ -56,6 +60,9 @@ void gauge_cfg_get_unit(char *out, size_t n)
     portEXIT_CRITICAL(&s_mux);
 }
 
+// The numbers are single int values: they are read in one access, so no
+// critical section is needed.
+int gauge_cfg_get_icon(void)       { return s_icon; }
 int gauge_cfg_get_decimals(void)   { return s_decimals; }
 int gauge_cfg_get_fault_mode(void) { return s_fault_mode; }
 int gauge_cfg_get_brightness(void) { return s_brightness; }
@@ -63,6 +70,10 @@ int gauge_cfg_get_period_ms(void)  { return s_period_ms; }
 
 /* ---------- Set (used at once, not saved) ---------- */
 
+// Every set function checks the value first: a value out of range is refused
+// with ESP_ERR_INVALID_ARG and the value in use does not change.
+
+// Name shown on the display, at most GAUGE_NAME_MAX bytes.
 esp_err_t gauge_cfg_set_name(const char *s)
 {
     if (!s || !valid_text(s, GAUGE_NAME_MAX)) return ESP_ERR_INVALID_ARG;
@@ -72,6 +83,7 @@ esp_err_t gauge_cfg_set_name(const char *s)
     return ESP_OK;
 }
 
+// Unit of the value, at most GAUGE_UNIT_MAX bytes.
 esp_err_t gauge_cfg_set_unit(const char *s)
 {
     if (!s || !valid_text(s, GAUGE_UNIT_MAX)) return ESP_ERR_INVALID_ARG;
@@ -81,6 +93,15 @@ esp_err_t gauge_cfg_set_unit(const char *s)
     return ESP_OK;
 }
 
+// Icon above the name: one of the GAUGE_ICON_COUNT icons built into the firmware.
+esp_err_t gauge_cfg_set_icon(int id)
+{
+    if (id < 0 || id >= GAUGE_ICON_COUNT) return ESP_ERR_INVALID_ARG;
+    s_icon = id;
+    return ESP_OK;
+}
+
+// Digits after the point: 0, 1 or 2.
 esp_err_t gauge_cfg_set_decimals(int d)
 {
     if (d < 0 || d > 2) return ESP_ERR_INVALID_ARG;
@@ -88,6 +109,7 @@ esp_err_t gauge_cfg_set_decimals(int d)
     return ESP_OK;
 }
 
+// What the display shows while the sensor is in fault (see gauge_fault_mode_t).
 esp_err_t gauge_cfg_set_fault_mode(int m)
 {
     if (m != GAUGE_FAULT_DASHES && m != GAUGE_FAULT_LAST) return ESP_ERR_INVALID_ARG;
@@ -95,6 +117,8 @@ esp_err_t gauge_cfg_set_fault_mode(int m)
     return ESP_OK;
 }
 
+// Backlight of the display, GAUGE_BRIGHTNESS_MIN..GAUGE_BRIGHTNESS_MAX percent.
+// Only the value is stored here: main.c applies it to the backlight.
 esp_err_t gauge_cfg_set_brightness(int pct)
 {
     if (pct < GAUGE_BRIGHTNESS_MIN || pct > GAUGE_BRIGHTNESS_MAX) return ESP_ERR_INVALID_ARG;
@@ -102,6 +126,7 @@ esp_err_t gauge_cfg_set_brightness(int pct)
     return ESP_OK;
 }
 
+// Period of the sensor CAN frame, GAUGE_PERIOD_MIN_MS..GAUGE_PERIOD_MAX_MS.
 esp_err_t gauge_cfg_set_period_ms(int ms)
 {
     if (ms < GAUGE_PERIOD_MIN_MS || ms > GAUGE_PERIOD_MAX_MS) return ESP_ERR_INVALID_ARG;
@@ -112,6 +137,7 @@ esp_err_t gauge_cfg_set_period_ms(int ms)
 /* ---------- Permanent memory (NVS) ---------- */
 
 // Reads the saved values. Anything missing or not valid leaves the default.
+// Keys of the namespace: "name", "unit", "icon", "dec", "fmode", "bl" (brightness), "per".
 static void load_settings(void)
 {
     nvs_handle_t h;
@@ -129,6 +155,8 @@ static void load_settings(void)
         gauge_cfg_set_unit(unit);
 
     uint8_t v = 0;
+    if (nvs_get_u8(h, "icon", &v) == ESP_OK)
+        gauge_cfg_set_icon(v);
     if (nvs_get_u8(h, "dec", &v) == ESP_OK)
         gauge_cfg_set_decimals(v);
     if (nvs_get_u8(h, "fmode", &v) == ESP_OK)
@@ -141,10 +169,11 @@ static void load_settings(void)
         gauge_cfg_set_period_ms(per);
 
     nvs_close(h);
-    ESP_LOGI(TAG, "Loaded: name '%s', unit '%s', %d decimals, fault mode %d, brightness %d %%, period %d ms",
-             s_name, s_unit, s_decimals, s_fault_mode, s_brightness, s_period_ms);
+    ESP_LOGI(TAG, "Loaded: name '%s', unit '%s', icon %d, %d decimals, fault mode %d, brightness %d %%, period %d ms",
+             s_name, s_unit, s_icon, s_decimals, s_fault_mode, s_brightness, s_period_ms);
 }
 
+// Starts the NVS (if not started yet) and loads the saved values.
 esp_err_t gauge_cfg_start(void)
 {
     // The NVS may be already started by another module: calling it twice is harmless.
@@ -159,6 +188,7 @@ esp_err_t gauge_cfg_start(void)
     return ESP_OK;
 }
 
+// Writes all the values in use in the permanent memory (PARAM_SAVE).
 esp_err_t gauge_cfg_save(void)
 {
     char name[GAUGE_NAME_MAX + 1], unit[GAUGE_UNIT_MAX + 1];
@@ -171,6 +201,7 @@ esp_err_t gauge_cfg_save(void)
         return e;
     e = nvs_set_str(h, "name", name);
     if (e == ESP_OK) e = nvs_set_str(h, "unit", unit);
+    if (e == ESP_OK) e = nvs_set_u8(h, "icon", (uint8_t)s_icon);
     if (e == ESP_OK) e = nvs_set_u8(h, "dec", (uint8_t)s_decimals);
     if (e == ESP_OK) e = nvs_set_u8(h, "fmode", (uint8_t)s_fault_mode);
     if (e == ESP_OK) e = nvs_set_u8(h, "bl", (uint8_t)s_brightness);
@@ -180,10 +211,13 @@ esp_err_t gauge_cfg_save(void)
     return e;
 }
 
+// Factory values (PARAM_RESET): the values in use go back to the defaults and
+// everything saved in this namespace is erased.
 esp_err_t gauge_cfg_reset_defaults(void)
 {
     gauge_cfg_set_name(GAUGE_DEF_NAME);
     gauge_cfg_set_unit(GAUGE_DEF_UNIT);
+    gauge_cfg_set_icon(GAUGE_DEF_ICON);
     gauge_cfg_set_decimals(GAUGE_DEF_DECIMALS);
     gauge_cfg_set_fault_mode(GAUGE_DEF_FAULT_MODE);
     gauge_cfg_set_brightness(GAUGE_DEF_BRIGHTNESS);

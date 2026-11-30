@@ -21,7 +21,7 @@
  *               fault and alarm flags.
  *   PARAMETERS  the PC reads and writes the settings of the board: sensor
  *               filter, fault limits, calibration table, node ID, bus speed, texts of
- *               the display (name, unit, decimals, fault mode), brightness,
+ *               the display (name, unit, icon, decimals, fault mode), brightness,
  *               alarms and period of the sensor frame.
  *   BUS CHECK   can_node_bus_ok() tells main.c whether the bus works, so a new
  *               firmware is confirmed only when it can be updated again.
@@ -910,6 +910,9 @@ static void on_param_read(const twai_message_t *m)
     case CANUPD_PAR_BRIGHTNESS:
         send_param_value(param, 0, (uint32_t)gauge_cfg_get_brightness());
         break;
+    case CANUPD_PAR_ICON:
+        send_param_value(param, 0, (uint32_t)gauge_cfg_get_icon());
+        break;
     default:
         send_param_ack(CANUPD_CMD_PARAM_READ, param, CANUPD_ST_UNKNOWN);
         break;
@@ -1042,6 +1045,9 @@ static void on_param_write(const twai_message_t *m)
         if (err == ESP_OK)
             board_set_brightness(gauge_cfg_get_brightness());   // visible at once
         break;
+    case CANUPD_PAR_ICON:
+        err = gauge_cfg_set_icon((int)value);                 // the display follows at once
+        break;
     default:
         send_param_ack(CANUPD_CMD_PARAM_WRITE, param, CANUPD_ST_UNKNOWN);
         return;
@@ -1157,6 +1163,10 @@ bool can_node_bus_ok(void)
            twai_get_status_info(&s) == ESP_OK &&
            s.state == TWAI_STATE_RUNNING;
 }
+
+// Node ID and bus speed in use, shown by the start-up screen.
+uint8_t  can_node_get_id(void)   { return s_node_id; }
+uint16_t can_node_get_kbps(void) { return s_kbps; }
 
 // Main CAN task: receives frames, runs the commands, sends the heartbeat.
 static void can_task(void *arg)

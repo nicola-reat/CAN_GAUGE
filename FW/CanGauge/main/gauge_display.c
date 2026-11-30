@@ -9,7 +9,10 @@
  *
  * Objects used from the SquareLine export (keep these names in the editor)
  *   ui_ScreenGauge   screen, parent of the ring object
- *   ui_ImgIcon       icon above the name; white PNG, recolored at run time
+ *   ui_ImgIcon       icon above the name; white image, recolored at run time.
+ *                    The image is replaced at run time with the icon chosen
+ *                    in BusWrench (gauge_icons.h): the one of SquareLine is
+ *                    only a placeholder for the layout.
  *   ui_LabelName     name of the gauge, e.g. "FUEL"
  *   ui_LabelPercent  level in percent, e.g. "55%"
  *   ui_LabelLiters   value with decimals and unit, e.g. "33.0 L"
@@ -61,7 +64,8 @@
 #include "ui.h"              // objects of the SquareLine export
 #include "adc_sensor.h"      // sensor value, sensor fault, calibration table
 #include "gauge_alarm.h"     // alarm flags
-#include "gauge_cfg.h"       // name, unit, decimals, fault mode
+#include "gauge_cfg.h"       // name, unit, icon, decimals, fault mode
+#include "gauge_icons.h"     // images of the icons
 #include "gauge_display.h"
 
 /* ---------- Ring geometry (round display, 360 x 360 pixels) ---------- */
@@ -87,15 +91,17 @@
 #define SWEEP_UP_MS    700   // empty -> full
 #define SWEEP_HOLD_MS  150   // pause on full
 #define SWEEP_DOWN_MS  700   // full -> empty
-#define COL_SWEEP      COL_GREEN   // ring color during the whole sweep
+#define SWEEP_SAT      100   // saturation of the rainbow, percent
+#define SWEEP_VAL      100   // brightness of the rainbow, percent
 
 /* ---------- State ---------- */
 
 static lv_obj_t *s_ring;                        // object that draws the ring
 static uint32_t  s_seg_col[SEG_N];              // current color of each segment
 
-// Last name shown: the label is changed only when the name changes.
+// Last name and icon shown: label and image are changed only when they change.
 static char     s_last_name[GAUGE_NAME_MAX + 1] = "";
+static int      s_last_icon  = -1;              // -1 = none yet, set by the first refresh
 
 static int      s_last_valid = -1;              // last valid value x 10, for GAUGE_FAULT_LAST
 static uint32_t s_tick       = 0;               // refresh counter, drives the blink
@@ -207,11 +213,25 @@ static void show_ring(int on, uint32_t color)
 
 /* ---------- Start-up sweep ---------- */
 
-// Animation step: lights "value" segments with the sweep color.
+// Color of segment i during the sweep: the hue goes once around the color
+// wheel along the ring, so the segments make a rainbow.
+static uint32_t sweep_color(int i)
+{
+    lv_color_t c = lv_color_hsv_to_rgb((uint16_t)(i * 360 / SEG_N), SWEEP_SAT, SWEEP_VAL);
+    return ((uint32_t)c.red << 16) | ((uint32_t)c.green << 8) | c.blue;
+}
+
+// Animation step: lights the first "value" segments, each with its rainbow color.
 static void sweep_exec(void *var, int32_t value)
 {
     (void)var;
-    set_ring((int)value, COL_SWEEP);
+    for (int i = 0; i < SEG_N; i++) {
+        uint32_t c = (i < value) ? sweep_color(i) : COL_OFF;
+        if (s_seg_col[i] != c) {
+            s_seg_col[i] = c;
+            invalidate_seg(i);
+        }
+    }
 }
 
 // End of the sweep: the ring shows the real state from now on (level,
@@ -325,6 +345,13 @@ static void display_tick(lv_timer_t *t)
     if (strcmp(name, s_last_name) != 0) {
         lv_label_set_text(ui_LabelName, name);
         strcpy(s_last_name, name);
+    }
+
+    // Icon: it changes only when chosen from BusWrench.
+    int icon = gauge_cfg_get_icon();
+    if (icon != s_last_icon) {
+        lv_image_set_src(ui_ImgIcon, gauge_icon_image(icon));
+        s_last_icon = icon;
     }
 
     // Settings and sensor state.

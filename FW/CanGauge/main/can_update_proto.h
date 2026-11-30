@@ -116,6 +116,7 @@
 #define CANUPD_PAR_SENSOR_PERIOD    0x09   /* period of the sensor frame, ms (20..500) */
 #define CANUPD_PAR_CAN_BITRATE      0x0A   /* bus speed in kbit/s (125, 250, 500, 1000), used from the next boot (saved at once) */
 #define CANUPD_PAR_BRIGHTNESS       0x0B   /* display backlight, percent (5..100), used at once, kept with PARAM_SAVE */
+#define CANUPD_PAR_ICON             0x0C   /* icon above the name, ID 0..GAUGE_ICON_COUNT-1, used at once, kept with PARAM_SAVE */
 /* Display texts and options */
 #define CANUPD_PAR_NAME         0x05   /* name, text: 4 bytes per frame, index 0..2 (max 12) */
 #define CANUPD_PAR_UNIT         0x06   /* unit, text: 4 bytes, index 0 */

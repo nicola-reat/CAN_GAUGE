@@ -3,7 +3,7 @@
 #include "esp_err.h"
 
 /*
- * gauge_cfg.h - texts, display options, brightness and frame period of the gauge, saved in NVS
+ * gauge_cfg.h - texts, icon, display options, brightness and frame period of the gauge, saved in NVS
  * ====================================================================================
  *
  * The same firmware runs on every gauge: what makes one board "FUEL, in
@@ -12,6 +12,7 @@
  *
  *   name         text shown on the display (max 12 bytes)
  *   unit         unit of the value (max 4 bytes, "L", "bar", "°C" ...)
+ *   icon         icon above the name, ID of gauge_icons.h (0 = fuel)
  *   decimals     digits after the point: 0, 1 or 2
  *   fault mode   what to show while the sensor is in fault:
  *                GAUGE_FAULT_DASHES = "- - -" blinking
@@ -30,6 +31,7 @@
 
 #define GAUGE_DEF_NAME        "FUEL"
 #define GAUGE_DEF_UNIT        "L"
+#define GAUGE_DEF_ICON        0      // fuel (see gauge_icons.h)
 #define GAUGE_DEF_DECIMALS    1
 #define GAUGE_DEF_FAULT_MODE  0
 #define GAUGE_DEF_BRIGHTNESS  80     // backlight, percent
@@ -47,14 +49,16 @@ esp_err_t gauge_cfg_start(void);
 // Read a value. The text functions copy the text in "out" (always ends with 0).
 void gauge_cfg_get_name(char *out, size_t n);
 void gauge_cfg_get_unit(char *out, size_t n);
+int  gauge_cfg_get_icon(void);               // icon ID, see gauge_icons.h
 int  gauge_cfg_get_decimals(void);
 int  gauge_cfg_get_fault_mode(void);
 int  gauge_cfg_get_brightness(void);           // backlight, percent
-int  gauge_cfg_get_period_ms(void);            // period of the sensor CAN frame,
+int  gauge_cfg_get_period_ms(void);            // period of the sensor CAN frame, ms
 
 // Change a value (used at once, NOT saved). ESP_ERR_INVALID_ARG if not valid.
 esp_err_t gauge_cfg_set_name(const char *s);
 esp_err_t gauge_cfg_set_unit(const char *s);
+esp_err_t gauge_cfg_set_icon(int id);        // 0..GAUGE_ICON_COUNT-1
 esp_err_t gauge_cfg_set_decimals(int d);
 esp_err_t gauge_cfg_set_fault_mode(int m);
 esp_err_t gauge_cfg_set_brightness(int pct);   // GAUGE_BRIGHTNESS_MIN..GAUGE_BRIGHTNESS_MAX

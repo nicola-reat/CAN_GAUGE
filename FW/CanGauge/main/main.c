@@ -4,13 +4,18 @@
  *
  * What this file does
  *   app_main() brings the board up in this order:
+ *     - backlight pin held low, so the display stays dark during the start-up;
  *     - analog sensor and CAN node, so the first frame on the display and on
  *       the bus already carries the saved settings and a real reading;
  *     - round display (ST77916) and LVGL, with the backlight still off;
- *     - user interface: static layout from SquareLine (ui_init) and live
- *       content (gauge_display_start), first frame drawn at once;
- *     - backlight fade-in, so the panel memory is never visible at power on,
- *       then the power-on sweep of the ring (gauge_display_sweep);
+ *     - user interface: static layout from SquareLine (ui_init), live
+ *       content (gauge_display_start), the hidden firmware update screen
+ *       (update_screen_start) and, above everything, the start-up logo
+ *       (splash_screen_start); first frame drawn at once;
+ *     - backlight fade-in on the logo (full brightness), so the panel memory
+ *       is never visible at power on; the logo stays for a few seconds, then
+ *       fades out while the backlight moves to the brightness of the user;
+ *     - power-on sweep of the ring (gauge_display_sweep);
  *     - check of a new firmware (app rollback): it is confirmed only when CAN,
  *       sensor and display are working, otherwise the previous one is restored.
  *
@@ -22,9 +27,12 @@
  *   can_node.c       CAN protocol with BusWrench (scan, update, details,
  *                    actions, parameters) and periodic sensor frame
  *   adc_sensor.c     reading, filtering and calibration of the 0-5 V input
- *   gauge_cfg.c      name, unit, decimals, fault mode and brightness of the display
+ *   gauge_cfg.c      name, unit, icon, decimals, fault mode and brightness of the display
  *   gauge_alarm.c    low, very low and high alarms
  *   gauge_display.c  ring of segments, values and colors on the screen
+ *   gauge_icons.c    icons built into the firmware (generated from icons/)
+ *   update_screen.c  progress of a firmware update over CAN, above the gauge
+ *   splash_screen.c  start-up screen with the logo (splash_logo.c, from images/)
  */
 
 #include "freertos/FreeRTOS.h"
@@ -33,6 +41,7 @@
 #include "esp_ota_ops.h"            // OTA partition state, rollback confirmation
 #include "esp_lvgl_port.h"          // LVGL task, lock and display glue for ESP-IDF
 #include "lvgl.h"
+#include "driver/gpio.h"            // backlight pin held low at start-up
 #include "ST77916.h"                // display driver: LCD_Init(), panel handles, backlight
 #include "ui.h"                     // SquareLine export: ui_init()
 #include "can_node.h"               // can_node_start(), can_node_bus_ok()
@@ -40,19 +49,23 @@
 #include "gauge_cfg.h"              // gauge_cfg_get_name(), gauge_cfg_get_brightness()
 #include "gauge_display.h"          // gauge_display_start(), gauge_display_sweep()
 #include "update_screen.h"          // update_screen_start(): firmware update on the display
+#include "splash_screen.h"          // start-up screen with the logo
+
 static const char *TAG = "main";
 
 #define CONFIRM_TIMEOUT_MS 120000   // time given to a new firmware to prove it works
 #define CONFIRM_POLL_MS    500      // how often the conditions are checked
-#define FIRST_FRAME_MS     100      // time left to the LVGL task for the first frame
+#define FIRST_FRAME_MS     150      // time left to the LVGL task for the first frame (logo)
 #define FADE_STEP          4        // backlight step of the fade-in, percent
 #define FADE_STEP_MS       10       // time per step (one FreeRTOS tick at 100 Hz)
+#define SPLASH_HOLD_MS     3000     // time the start-up logo stays on after the fade-in
+#define SPLASH_BRIGHTNESS  100      // backlight on the logo, percent
 
 /* ---------- Brightness (BusWrench "Luminosità del display") ---------- */
 
-// Set by app_main() at the end of the fade-in of the backlight. Before that a
-// new brightness is only stored: the fade-in reads it and ends on it, so the
-// two never fight over the backlight.
+// Set by app_main() when, after the start-up logo, the backlight has reached
+// the brightness of the user. Before that a new brightness is only stored: the
+// start-up fade reads it and ends on it, so the two never fight over the backlight.
 static volatile bool s_backlight_on = false;
 
 // Applies a new brightness, percent. Called by can_node.c when the brightness
@@ -167,6 +180,21 @@ static void check_new_firmware(void)
 
 void app_main(void)
 {
+    // Backlight off as the very first thing. Until LCD_Init() configures it, the
+    // backlight pin is an input left floating: the backlight driver can switch on
+    // and show the panel, white before it is initialized, for a few hundred ms.
+    // The level is set before the pin becomes an output, so it never goes high;
+    // the pull-down holds it low as well. Backlight_Init() takes the pin later.
+    // From power-on to this line (bootloader) the pin still floats: only a
+    // pull-down resistor on the board removes that last short flash.
+    gpio_set_level(EXAMPLE_LCD_PIN_NUM_BK_LIGHT, EXAMPLE_LCD_BK_LIGHT_OFF_LEVEL);
+    const gpio_config_t bl_off = {
+        .pin_bit_mask = 1ULL << EXAMPLE_LCD_PIN_NUM_BK_LIGHT,
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+    };
+    gpio_config(&bl_off);
+
     // Sensor and CAN first: both load their settings from the NVS, so the
     // display starts with the saved name and, shortly after, a real reading.
     adc_sensor_start();
@@ -208,23 +236,45 @@ void app_main(void)
     ui_init();
     gauge_display_start();
     update_screen_start();          // hidden until BusWrench starts an update
+    splash_screen_start();          // logo above the gauge: the first thing seen
     lvgl_port_unlock();
     s_ui_ready = true;
 
-    // Give the LVGL task time to draw the first frame and send it to the
-    // panel, then switch the backlight on with a short fade-in.
+    // Give the LVGL task time to draw the first frame (the logo) and send it
+    // to the panel.
     vTaskDelay(pdMS_TO_TICKS(FIRST_FRAME_MS));
-    // The target is read at every step: if BusWrench changes the brightness
-    // during the fade-in, the fade simply ends on the new value.
-    for (int b = 0; b < gauge_cfg_get_brightness(); b += FADE_STEP) {
+
+    // The logo is shown at full brightness, whatever the user has chosen.
+    for (int b = 0; b < SPLASH_BRIGHTNESS; b += FADE_STEP) {
+        Set_Backlight(b);
+        vTaskDelay(pdMS_TO_TICKS(FADE_STEP_MS));
+    }
+    Set_Backlight(SPLASH_BRIGHTNESS);
+
+    // Logo for a moment, then it fades out and uncovers the gauge. The sensor
+    // and the CAN node are already running underneath.
+    vTaskDelay(pdMS_TO_TICKS(SPLASH_HOLD_MS));
+    lvgl_port_lock(0);
+    splash_screen_hide();
+    lvgl_port_unlock();
+
+    // While the logo fades out, the backlight moves to the brightness of the
+    // user. The target is read at every step: if BusWrench changes the
+    // brightness meanwhile, the fade simply ends on the new value.
+    int b = SPLASH_BRIGHTNESS;
+    while (b > gauge_cfg_get_brightness()) {
+        b -= FADE_STEP;
+        if (b < gauge_cfg_get_brightness())
+            b = gauge_cfg_get_brightness();
         Set_Backlight(b);
         vTaskDelay(pdMS_TO_TICKS(FADE_STEP_MS));
     }
     s_backlight_on = true;
     Set_Backlight(gauge_cfg_get_brightness());
     ESP_LOGI(TAG, "Backlight on (%d %%)", gauge_cfg_get_brightness());
+    vTaskDelay(pdMS_TO_TICKS(SPLASH_FADE_MS));          // end of the fade-out of the logo
 
-    // Power-on sweep of the ring, now that the screen is visible.
+    // Power-on sweep of the ring, now that the gauge is visible.
     lvgl_port_lock(0);
     gauge_display_sweep();
     lvgl_port_unlock();

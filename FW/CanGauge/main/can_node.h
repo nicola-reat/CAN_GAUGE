@@ -16,6 +16,10 @@ void can_node_start(void);
 // board acknowledged it on the bus, so the bus works in both directions.
 bool can_node_bus_ok(void);
 
+// Node ID and bus speed (kbit/s) in use since start-up. Valid after can_node_start().
+uint8_t  can_node_get_id(void);
+uint16_t can_node_get_kbps(void);
+
 // Firmware update over CAN, as seen by the display. The CAN task only stores
 // these values; the display reads them with can_node_get_update() whenever it
 // wants, so drawing never slows the update down.
