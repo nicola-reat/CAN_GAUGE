@@ -114,6 +114,7 @@
 /* Identity and CAN */
 #define CANUPD_PAR_NODE_ID      0x04   /* node ID used from the next boot (saved at once) */
 #define CANUPD_PAR_SENSOR_PERIOD    0x09   /* period of the sensor frame, ms (20..500) */
+#define CANUPD_PAR_CAN_BITRATE      0x0A   /* bus speed in kbit/s (125, 250, 500, 1000), used from the next boot (saved at once) */
 
 /* Display texts and options */
 #define CANUPD_PAR_NAME         0x05   /* name, text: 4 bytes per frame, index 0..2 (max 12) */

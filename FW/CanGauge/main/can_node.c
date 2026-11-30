@@ -3,8 +3,8 @@
  * ========================================================
  *
  * This file lets the board talk with the BusWrench PC application through
- * a PCAN-USB adapter (standard 11-bit IDs). The bus speed is fixed in the
- * firmware: CAN_BITRATE_KBPS, 500 kbit/s.
+ * a PCAN-USB adapter (standard 11-bit IDs). The bus speed is a parameter
+ * (125, 250, 500 or 1000 kbit/s, default 500), like the node ID.
  *
  * What the node does
  *   SCAN        answers with the board identity (chip, hardware revision,
@@ -20,7 +20,7 @@
  *               while an update is running): value, voltage at the connector,
  *               fault and alarm flags.
  *   PARAMETERS  the PC reads and writes the settings of the board: sensor
- *               filter, fault limits, calibration table, node ID, texts of
+ *               filter, fault limits, calibration table, node ID, bus speed, texts of
  *               the display (name, unit, decimals, fault mode), alarms and
  *               period of the sensor frame.
  *   BUS CHECK   can_node_bus_ok() tells main.c whether the bus works, so a new
@@ -30,9 +30,10 @@
  *   - WRITE applies the value at once, but only in RAM: it is lost at power off.
  *   - SAVE writes the current values in the permanent memory (NVS).
  *   - RESET restores the factory values and erases the saved ones.
- *   - The node ID is the identity of the board: it is saved in the NVS as soon
- *     as it is written, it is used after the next reboot, and RESET does not
- *     change it. The default is 0x45.
+ *   - Node ID and bus speed are the network identity of the board: they are
+ *     saved in the NVS as soon as they are written, they are used after the
+ *     next reboot, and RESET does not change them. Defaults: 0x45, 500 kbit/s.
+ *     The PC must move to the new speed too, otherwise the board does not answer.
  *   - Name and unit are text: they travel 4 bytes per frame (name: 3 frames,
  *     unit: 1 frame).
  *   - Parameters are refused while an update is running (status BUSY).
@@ -97,33 +98,19 @@
 #define CAN_TX_GPIO   48
 #define CAN_RX_GPIO   47
 
-// CAN bus speed, kbit/s. Fixed on purpose: all the boards of the car share the
-// same bus speed, and a speed changed over CAN could make the board unreachable
-// if it did not match the PC. To use another speed change this value and
-// rebuild; BusWrench must be set to the same speed.
-#define CAN_BITRATE_KBPS  500
-
-#if   CAN_BITRATE_KBPS == 125
-#define CAN_TIMING_CONFIG()  TWAI_TIMING_CONFIG_125KBITS()
-#elif CAN_BITRATE_KBPS == 250
-#define CAN_TIMING_CONFIG()  TWAI_TIMING_CONFIG_250KBITS()
-#elif CAN_BITRATE_KBPS == 500
-#define CAN_TIMING_CONFIG()  TWAI_TIMING_CONFIG_500KBITS()
-#elif CAN_BITRATE_KBPS == 1000
-#define CAN_TIMING_CONFIG()  TWAI_TIMING_CONFIG_1MBITS()
-#else
-#error "CAN_BITRATE_KBPS must be 125, 250, 500 or 1000"
-#endif
-
-// Identity of this node.
-// The node ID is read from the permanent memory (NVS) at boot, so the same
-// firmware runs on several boards, each with its own number. A board that was
-// never configured uses the default.
-#define NODE_ID_DEFAULT  0x45
-static uint8_t s_node_id   = NODE_ID_DEFAULT;   // ID in use now
-static uint8_t s_node_next = NODE_ID_DEFAULT;   // ID saved in NVS: used from the next boot
-#define NODE_ID  (s_node_id)                    // ID used in the frame IDs
-#define HW_REV   'A'                            // hardware revision letter
+// Network identity of this node: node ID and bus speed. Both are read from the
+// permanent memory (NVS) at boot, so the same firmware runs on several boards,
+// each with its own number, on buses of different speed. A board that was never
+// configured uses the defaults. New values written by the PC are saved at once
+// and used from the next boot.
+#define NODE_ID_DEFAULT      0x45
+#define CAN_BITRATE_DEFAULT  500                     // kbit/s: 125, 250, 500 or 1000
+static uint8_t  s_node_id   = NODE_ID_DEFAULT;       // ID in use now
+static uint8_t  s_node_next = NODE_ID_DEFAULT;       // ID saved in NVS
+static uint16_t s_kbps      = CAN_BITRATE_DEFAULT;   // bus speed in use now
+static uint16_t s_kbps_next = CAN_BITRATE_DEFAULT;   // bus speed saved in NVS
+#define NODE_ID  (s_node_id)                         // ID used in the frame IDs
+#define HW_REV   'A'                                 // hardware revision letter
 
 // Git hash and "uncommitted changes" flag, set by the project CMakeLists.txt.
 // If they are missing (build without git) the commit is shown as unavailable.
@@ -156,10 +143,28 @@ static void load_version(void)
     s_fw_patch = (uint8_t)c;
 }
 
-// Reads the node ID from the permanent memory (namespace "node", key "id").
-// If nothing is saved, or the saved number is not valid, the default stays.
+// True for the bus speeds the CAN controller supports here (kbit/s).
+static bool bitrate_valid(uint32_t kbps)
+{
+    return kbps == 125 || kbps == 250 || kbps == 500 || kbps == 1000;
+}
+
+// Timing of the CAN controller for a bus speed (kbit/s). Unknown speeds use
+// the default, so the controller always starts.
+static twai_timing_config_t timing_for(uint16_t kbps)
+{
+    switch (kbps) {
+    case 125:  return (twai_timing_config_t)TWAI_TIMING_CONFIG_125KBITS();
+    case 250:  return (twai_timing_config_t)TWAI_TIMING_CONFIG_250KBITS();
+    case 1000: return (twai_timing_config_t)TWAI_TIMING_CONFIG_1MBITS();
+    default:   return (twai_timing_config_t)TWAI_TIMING_CONFIG_500KBITS();
+    }
+}
+
+// Reads node ID and bus speed from the permanent memory (namespace "node",
+// keys "id" and "kbps"). Values missing or not valid keep the defaults.
 // nvs_flash_init() is called here too: calling it twice is harmless.
-static void load_node_id(void)
+static void load_network_settings(void)
 {
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -176,6 +181,11 @@ static void load_node_id(void)
         s_node_id = id;
         s_node_next = id;
     }
+    uint16_t kbps = 0;
+    if (nvs_get_u16(h, "kbps", &kbps) == ESP_OK && bitrate_valid(kbps)) {
+        s_kbps = kbps;
+        s_kbps_next = kbps;
+    }
     nvs_close(h);
 }
 
@@ -187,6 +197,20 @@ static esp_err_t save_node_id(uint8_t id)
     if (e != ESP_OK)
         return e;
     e = nvs_set_u8(h, "id", id);
+    if (e == ESP_OK)
+        e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
+// Saves the bus speed in the permanent memory. It is used from the next boot.
+static esp_err_t save_bitrate(uint16_t kbps)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("node", NVS_READWRITE, &h);
+    if (e != ESP_OK)
+        return e;
+    e = nvs_set_u16(h, "kbps", kbps);
     if (e == ESP_OK)
         e = nvs_commit(h);
     nvs_close(h);
@@ -771,6 +795,9 @@ static void on_param_read(const twai_message_t *m)
     case CANUPD_PAR_NODE_ID:
         send_param_value(param, 0, s_node_next);      // the ID saved (used from the next boot)
         break;
+    case CANUPD_PAR_CAN_BITRATE:
+        send_param_value(param, 0, s_kbps_next);      // the speed saved (used from the next boot)
+        break;
     case CANUPD_PAR_NAME: {
         // The name travels 4 bytes per frame: index 0, 1, 2.
         char t[16] = { 0 };
@@ -888,6 +915,17 @@ static void on_param_write(const twai_message_t *m)
             ESP_LOGI(TAG, "Node ID 0x%02X saved, active after the next reboot", s_node_next);
         }
         break;
+    case CANUPD_PAR_CAN_BITRATE:
+        if (!bitrate_valid(value)) {
+            err = ESP_ERR_INVALID_ARG;                // only 125, 250, 500, 1000
+        } else if (save_bitrate((uint16_t)value) != ESP_OK) {
+            send_param_ack(CANUPD_CMD_PARAM_WRITE, param, CANUPD_ST_FLASH);
+            return;
+        } else {
+            s_kbps_next = (uint16_t)value;            // saved at once, active after a reboot
+            ESP_LOGI(TAG, "Bus speed %u kbit/s saved, active after the next reboot", (unsigned)s_kbps_next);
+        }
+        break;
     case CANUPD_PAR_NAME: {
         // 4 characters per frame: the new part is put in the current text, then the
         // whole name is checked and applied (the PC always sends the 3 pieces).
@@ -957,7 +995,7 @@ static void on_param_save(void)
 }
 
 // PARAM_RESET: factory values, and the saved ones are erased.
-// The node ID is NOT touched: it is the identity of the board.
+// Node ID and bus speed are NOT touched: they are the network identity of the board.
 static void on_param_reset(void)
 {
     if (s_upd.state != UPD_IDLE) {
@@ -1119,23 +1157,23 @@ static void can_task(void *arg)
 /* ---------- Start-up ---------- */
 
 // Called once from app_main(): reads the version and the settings, starts
-// the CAN controller at CAN_BITRATE_KBPS and creates the CAN task.
+// the CAN controller at the saved bus speed and creates the CAN task.
 void can_node_start(void)
 {
     load_version();           // fills s_fw_major / s_fw_minor / s_fw_patch
-    load_node_id();           // node ID from the permanent memory (default 0x45)
+    load_network_settings();  // node ID and bus speed from the permanent memory
     gauge_cfg_start();        // name, unit, decimals, fault mode from the permanent memory
     gauge_alarm_start();      // alarm settings from the permanent memory
 
     twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_GPIO, CAN_RX_GPIO, TWAI_MODE_NORMAL);
     g.rx_queue_len = 64;      // a block is 32 frames sent back to back: bigger queue
-    twai_timing_config_t  t = CAN_TIMING_CONFIG();
+    twai_timing_config_t  t = timing_for(s_kbps);
     twai_filter_config_t  f = TWAI_FILTER_CONFIG_ACCEPT_ALL();   // filtering is done in can_task
 
     ESP_ERROR_CHECK(twai_driver_install(&g, &t, &f));
     ESP_ERROR_CHECK(twai_start());
-    ESP_LOGI(TAG, "CAN started at %d kbit/s, node 0x%02X, FW %u.%u.%u",
-             CAN_BITRATE_KBPS, NODE_ID, s_fw_major, s_fw_minor, s_fw_patch);
+    ESP_LOGI(TAG, "CAN started at %u kbit/s, node 0x%02X, FW %u.%u.%u",
+             (unsigned)s_kbps, NODE_ID, s_fw_major, s_fw_minor, s_fw_patch);
 
     xTaskCreate(can_task, "can_task", 6144, NULL, 5, NULL);   // stack 6 KB, priority 5
 }
