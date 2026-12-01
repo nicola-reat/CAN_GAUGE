@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <b>A round display that reads a 0-5 V sensor, shows it, and sends it on the CAN bus.<br>
+  <b>A round display that reads a 0-5 V sensor or any CAN signal, shows it, and sends it on the CAN bus.<br>
   Configured and updated over CAN, no cable, no recompiling.</b>
 </p>
 
@@ -16,7 +16,7 @@
   <img alt="ESP-IDF" src="https://img.shields.io/badge/ESP--IDF-5.5-2BB6E8">
   <img alt="LVGL" src="https://img.shields.io/badge/LVGL-9.3-1E7BFF">
   <img alt="CAN" src="https://img.shields.io/badge/CAN-125%E2%80%931000%20kbit%2Fs-2BB6E8">
-  <img alt="Firmware" src="https://img.shields.io/badge/firmware-1.0.0-22C55E">
+  <img alt="Firmware" src="https://img.shields.io/badge/firmware-1.1.0-22C55E">
   <img alt="Status" src="https://img.shields.io/badge/status-testing%20on%20the%20car-F5A524">
 </p>
 
@@ -31,6 +31,10 @@ sensor, raises alarms, shows everything on the round display and puts the
 value on the CAN bus for the other boards of the car. All the settings can be
 changed from a PC with [BusWrench](https://github.com/nicola-reat/BusWrench),
 and the firmware itself is updated **over CAN**.
+
+The value can also come **from the CAN bus** instead of the sensor: any signal
+of any frame (11 or 29-bit ID), for example the coolant temperature sent by an
+ECU. The gauge then becomes a display for a value that is already on the bus.
 
 > Several gauges can live on the same bus (fuel, oil pressure, ...): every
 > board has its own node ID, name, unit and icon.
@@ -49,12 +53,33 @@ and the firmware itself is updated **over CAN**.
   and delay, plus an "ignore for the first seconds after power on" time. During
   a sensor fault all alarms are off.
 
+**Value from the CAN bus** (new in 1.1.0)
+- **Source chosen from BusWrench**: the 0-5 V sensor (default) or a signal
+  inside a CAN frame sent by another device (ECU, PDM, another gauge).
+- **Standard and extended IDs**: 11-bit and 29-bit frames (for example a
+  MegaSquirt ECU). The board keeps talking to BusWrench on 11-bit IDs.
+- **Signal described like in a DBC file**: start bit, length (1 to 32 bits),
+  byte order Intel (little endian) or Motorola (big endian), signed or
+  unsigned, then `value = raw × factor + offset`.
+- **Timeout**: when the frame stops for longer than the timeout (50 ms to 10 s,
+  default 500 ms) the display shows `NO SIGNAL` and the alarms are off.
+- **Scale of the ring**: the values of the empty and of the full ring are set
+  freely, also the other way round (the ring fills while the value goes down).
+- Alarms, decimals, unit and icon work as with the sensor.
+
 **Display** (1.85", 360 × 360, ST77916, LVGL 9)
 - **Ring of 36 segments** along the border: the lit segments follow the level
-  (0 % and 100 % are the lowest and highest value of the calibration table),
+  (with the sensor, 0 % and 100 % are the lowest and highest value of the
+  calibration table; with the CAN source, the empty and full ring values),
   the color follows the alarms: green, orange (low), red blinking (very low or
   high). Sensor fault: whole ring red and blinking, `- - -` in the center (or
   the last valid value, as chosen).
+- **Big number in the center**: the percentage (default, right for a tank),
+  or the value with its unit (right for a temperature or a pressure).
+- **Peak memory**: lowest and highest value since power on. The display can
+  show one of them as a white segment on the ring and as a text below the
+  value (`MAX 96.4 °C`). Both can be read and reset from BusWrench. Off by
+  default.
 - **Icon, name, percentage and value with its unit**, all set from BusWrench.
   10 icons are built into the firmware (fuel, oil, coolant temperature, oil
   temperature, temperature, pressure, battery, turbo, brake temperature,
@@ -136,7 +161,7 @@ CAN_GAUGE is one of the boards of the car and it is managed by BusWrench:
 
 | Project | What it is |
 |---------|-----------|
-| **CAN_GAUGE** (this repository) | Gauge with a round display and one analog input |
+| **CAN_GAUGE** (this repository) | Gauge with a round display: one 0-5 V input, or any signal read from the bus |
 | [**BusWrench**](https://github.com/nicola-reat/BusWrench) | Windows app: bus scan, firmware update over CAN, configuration of the boards |
 | [**CAN_PDM**](https://github.com/nicola-reat/can_pdm) | Power distribution module (STM32F446) |
 
@@ -159,10 +184,13 @@ changeable from BusWrench, 1 to `0x7F`) and the IDs are derived from it:
 |------|---------|
 | 0-1 | value × 10 (i16). `FF FF` = no valid value yet |
 | 2-3 | voltage at the connector, mV (u16) |
-| 4 | flags: bit 0 sensor fault, bit 1 low alarm, bit 2 high alarm, bit 3 very low alarm |
+| 4 | flags: bit 0 no valid value (sensor fault, or no CAN signal), bit 1 low alarm, bit 2 high alarm, bit 3 very low alarm, bit 4 no CAN signal |
 | 5 | frame counter (0..255), it stops if the board stops |
 
 Example: `0x545  C8 00  D0 07  00  2A` = 20.0, 2000 mV, no alarms, frame 42.
+
+With the CAN source the value comes from the chosen frame, and bytes 2-3 still
+carry the voltage of the 0-5 V input.
 
 The sensor frame is not sent during a firmware update.
 
@@ -180,33 +208,45 @@ by mistake. From BusWrench the board is restarted for you, and when the speed
 changes BusWrench moves to the new speed too and scans again.
 
 If a board does not answer, it is almost always at another speed: the start-up
-screen shows it (`FW 1.0.0   ID 0x45   500k`). Set the same speed in the
+screen shows it (`FW 1.1.0   ID 0x45   500k`). Set the same speed in the
 BusWrench settings and scan again.
 
 ## Configuration with BusWrench
 
 Connect a PEAK PCAN-USB to the bus, open BusWrench, scan, select the gauge and
-open **Configurazione**:
+open **Configuration**:
 
-- **Sensore**: calibration table with a curve graph (drag the points, or
+- **Sensor**: calibration table with a curve graph (drag the points, or
   "capture" the live voltage), filter time and fault limits, live value.
 - **Display**: name, unit, icon, decimals, what to show on a fault (`- - -` or
   the last valid value), brightness (live, with a slider), and a preview.
-- **Allarmi**: three alarms with threshold, hysteresis and delay, and the live
+- **Alarms**: three alarms with threshold, hysteresis and delay, and the live
   state read from the board.
 - **CAN**: node ID, bus speed, period of the sensor frame, and a live view of
   the frame byte by byte.
+- **Input**: where the value comes from. For a CAN signal, type the ID or pick
+  it from the list of IDs seen on the bus: the 8 data bytes of that frame are
+  shown live, a click on a byte chooses where the value starts, then length,
+  byte order, sign, factor and offset. A preview shows the value computed with
+  the settings on screen, next to the value the gauge shows now, so you can
+  check that they match before sending. The same tab sets the scale of the
+  ring, the big number in the center and the peak memory (with the live
+  lowest/highest value and a reset button).
 
-**Invia alla scheda** applies the values at once, **Salva sulla scheda** keeps them
-after a power off, **Fabbrica** restores the factory values (node ID and bus
+**Send to board** applies the values at once, **Save on board** keeps them
+after a power off, **Factory** restores the factory values (node ID and bus
 speed excluded). Parameters are refused while a firmware update is running.
 
 | Parameter | Default |
 |-----------|---------|
+| Source of the value | 0-5 V sensor |
 | Name / unit / icon | `FUEL` / `L` / fuel |
 | Decimals | 1 |
 | On sensor fault | `- - -` blinking |
 | Brightness | 80 % |
+| Big number in the center | percentage |
+| Peak on the display | none |
+| CAN source: timeout / ring | 500 ms / 0.0 to 100.0 |
 | Filter | 1000 ms |
 | Fault limits | below 250 mV or above 4600 mV |
 | Sensor frame period | 100 ms |
@@ -262,8 +302,8 @@ of `sdkconfig.defaults`, delete `sdkconfig` and build again.
 ### Firmware update over CAN
 
 1. **Build** produces `build/CanGauge.bin`.
-2. In BusWrench: **Scansiona**, select the board, **Aggiorna Firmware**, choose
-   the `.bin` and **Avvia Aggiornamento**. The display of the board shows the
+2. In BusWrench: **Scan**, select the board, **Update Firmware**, choose
+   the `.bin` and **Start Update**. The display of the board shows the
    progress at full brightness.
 3. The board restarts on the new firmware, which starts **on trial**: it is
    confirmed only when the CAN bus works (a frame received, controller
@@ -272,7 +312,7 @@ of `sdkconfig.defaults`, delete `sdkconfig` and build again.
    bootloader starts the previous one again.
 
 If the transfer stops (cable unplugged, PC closed: 10 s without data, or
-"Annulla" in BusWrench) the update is cancelled and the board keeps running its
+"Cancel" in BusWrench) the update is cancelled and the board keeps running its
 firmware. The version is set by `PROJECT_VER` in `FW/CanGauge/CMakeLists.txt`.
 
 **Flash layout (8 MB)**
@@ -324,7 +364,9 @@ FW/
     │   ├── can_node.c         CAN protocol: scan, update, parameters, sensor frame
     │   ├── can_update_proto.h CAN IDs and codes (shared with BusWrench)
     │   ├── adc_sensor.c       ADC, filter, fault detection, calibration table
-    │   ├── gauge_cfg.c        name, unit, icon, decimals, fault mode, brightness, frame period
+    │   ├── gauge_input.c      source of the value: 0-5 V sensor or CAN signal, peak memory
+    │   ├── gauge_cfg.c        name, unit, icon, decimals, fault mode, brightness, frame period,
+    │   │                      big number, peak shown
     │   ├── gauge_alarm.c      alarms
     │   ├── gauge_display.c    ring, texts and colors of the gauge screen
     │   ├── gauge_icons.c      icons (generated)
@@ -361,6 +403,9 @@ FW/
 - [x] Bus speed and brightness set from BusWrench
 - [x] Start-up screen and firmware update shown on the display
 - [x] Sensor frame and parameters in the DBC file
+- [x] Value from any CAN signal (11 or 29-bit ID), with timeout and scale of the ring
+- [x] Big number in the center: percentage or value with its unit
+- [x] Peak memory (lowest and highest value since power on)
 - [ ] Tests on the car (noise, cranking voltage, real tank calibration)
 - [ ] Gallery: photos, screenshots and renders
 - [ ] Enclosure
@@ -368,7 +413,6 @@ FW/
       measurement, TVS on the sensor input, pull-down on the backlight pin,
       termination switched by software, ignition input, ambient light sensor
       for automatic brightness
-- [ ] Optional: value taken from another gauge over CAN
 
 ## Contributing
 
