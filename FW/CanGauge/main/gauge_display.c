@@ -14,8 +14,11 @@
  *                    in BusWrench (gauge_icons.h): the one of SquareLine is
  *                    only a placeholder for the layout.
  *   ui_LabelName     name of the gauge, e.g. "FUEL"
- *   ui_LabelPercent  level in percent, e.g. "55%"
- *   ui_LabelLiters   value with decimals and unit, e.g. "33.0 L"
+ *   ui_LabelPercent  big number: level in percent, e.g. "55%", or the value
+ *                    with its unit, e.g. "92.0 °C" (main value option of gauge_cfg)
+ *   ui_LabelLiters   small line below: the value with decimals and unit,
+ *                    e.g. "33.0 L", when the big number is the percentage;
+ *                    the peak, e.g. "MAX 96.4 °C", when the big number is the value
  *   ui_LabelWarn     warning text, empty when there is no warning
  *
  * Ring
@@ -27,21 +30,25 @@
  *     green    no alarm
  *     orange   low alarm
  *     red      very low or high alarm (blinking)
- *     red      sensor fault: whole ring blinking, "- - -" in the center
- *   A sensor fault and a very low level are both red and blinking, because
- *   in both cases the level must be checked; they differ in the number of
- *   lit segments (whole ring / only a few) and in the center text.
+ *     red      sensor fault or no CAN signal: whole ring blinking, "- - -"
+ *              in the center
+ *     white    one segment: the peak since power on (peak mode of gauge_cfg)
+ *   A fault and a very low level are both red and blinking, because in both
+ *   cases the value must be checked; they differ in the number of lit
+ *   segments (whole ring / only a few) and in the center text.
  *
- * Level in percent
- *   The lowest value of the calibration table is 0 %, the highest is 100 %.
- *   No extra parameter is needed: a new table sent from BusWrench also
- *   changes the scale of the ring.
+ * Value and level in percent
+ *   The value comes from gauge_input: the 0-5 V sensor or a CAN signal.
+ *   gauge_input_get_range() gives the values of the 0 % and of the 100 % of
+ *   the ring: the ends of the calibration table for the sensor, the ring
+ *   min / max set from BusWrench for a CAN signal.
  *
- * Sensor fault
+ * Fault (sensor fault, or CAN signal missing)
  *   Depends on the fault mode set in gauge_cfg:
  *     GAUGE_FAULT_DASHES  "- - -" blinking, whole ring red and blinking
  *     GAUGE_FAULT_LAST    last valid value, with the fault warning
- *   Before the first reading "- - -" is shown, not blinking, ring off.
+ *   The warning is "SENSOR FAULT" or "NO SIGNAL".
+ *   Before the first value "- - -" is shown, not blinking, ring off.
  *
  * Start-up sweep
  *   gauge_display_sweep(), called by app_main() once the backlight is on,
@@ -55,14 +62,14 @@
  * Threads
  *   display_tick() is called by an LVGL timer, inside the LVGL task, so it
  *   may change LVGL objects without taking the LVGL lock. The get functions
- *   of adc_sensor, gauge_alarm and gauge_cfg are safe from any task.
+ *   of gauge_input, gauge_alarm and gauge_cfg are safe from any task.
  */
 
 #include <stdio.h>
 #include <string.h>
 #include "lvgl.h"
 #include "ui.h"              // objects of the SquareLine export
-#include "adc_sensor.h"      // sensor value, sensor fault, calibration table
+#include "gauge_input.h"     // value, its state, scale of the ring, peaks
 #include "gauge_alarm.h"     // alarm flags
 #include "gauge_cfg.h"       // name, unit, icon, decimals, fault mode
 #include "gauge_icons.h"     // images of the icons
@@ -80,7 +87,7 @@
 #define COL_RED      0xFF4D4D    // very low or high alarm
 #define COL_RED_DIM  0x5A1F1F    // red alarm, "off" phase of the blink
 #define COL_OFF      0x1E262B    // segment not lit
-#define COL_WHITE    0xFFFFFF    // percentage without alarm
+#define COL_WHITE    0xFFFFFF    // big number without alarm, peak segment
 #define COL_ICON     0xC9D3D8    // icon without alarm
 
 /* ---------- Timing ---------- */
@@ -103,7 +110,8 @@ static uint32_t  s_seg_col[SEG_N];              // current color of each segment
 static char     s_last_name[GAUGE_NAME_MAX + 1] = "";
 static int      s_last_icon  = -1;              // -1 = none yet, set by the first refresh
 
-static int      s_last_valid = -1;              // last valid value x 10, for GAUGE_FAULT_LAST
+static int      s_last_valid = 0;               // last valid value x 10, for GAUGE_FAULT_LAST
+static bool     s_have_last  = false;           // s_last_valid holds a value
 static uint32_t s_tick       = 0;               // refresh counter, drives the blink
 
 // Start-up sweep. While it runs, display_tick() stores the ring state it
@@ -111,6 +119,7 @@ static uint32_t s_tick       = 0;               // refresh counter, drives the b
 static bool     s_sweeping   = true;
 static int      s_target_on  = 0;               // lit segments for the current level
 static uint32_t s_target_col = COL_GREEN;       // their color
+static int      s_target_pk  = -1;              // peak segment, -1 = none
 
 /* ---------- Ring ---------- */
 
@@ -188,12 +197,13 @@ static void create_ring(void)
         s_seg_col[i] = COL_OFF;
 }
 
-// Lights the first "on" segments with "color" and turns the others off.
-// Only the segments whose color really changes are redrawn.
-static void set_ring(int on, uint32_t color)
+// Lights the first "on" segments with "color" and turns the others off;
+// segment "peak" (if 0 or more) is white. Only the segments whose color
+// really changes are redrawn.
+static void set_ring(int on, uint32_t color, int peak)
 {
     for (int i = 0; i < SEG_N; i++) {
-        uint32_t c = (i < on) ? color : COL_OFF;
+        uint32_t c = (i == peak) ? COL_WHITE : (i < on) ? color : COL_OFF;
         if (s_seg_col[i] != c) {
             s_seg_col[i] = c;
             invalidate_seg(i);
@@ -203,12 +213,13 @@ static void set_ring(int on, uint32_t color)
 
 // Ring state requested by display_tick(): drawn at once, or kept as the
 // target of the start-up sweep while the sweep is running.
-static void show_ring(int on, uint32_t color)
+static void show_ring(int on, uint32_t color, int peak)
 {
     s_target_on  = on;
     s_target_col = color;
+    s_target_pk  = peak;
     if (!s_sweeping)
-        set_ring(on, color);
+        set_ring(on, color, peak);
 }
 
 /* ---------- Start-up sweep ---------- */
@@ -240,7 +251,7 @@ static void sweep_done(lv_anim_t *a)
 {
     (void)a;
     s_sweeping = false;
-    set_ring(s_target_on, s_target_col);
+    set_ring(s_target_on, s_target_col, s_target_pk);
 }
 
 // End of the upward phase: after a short pause the ring empties again.
@@ -276,21 +287,28 @@ void gauge_display_sweep(void)
 
 /* ---------- Helpers ---------- */
 
-// Lowest and highest value of the calibration table, in tenths of the unit.
-// They are the 0 % and the 100 % of the ring.
-static void table_range(int *vmin, int *vmax)
+// Position of a value on the ring, in percent of the range lo..hi, limited
+// to 0..100. If hi is below lo the ring fills the other way; if they are
+// equal the ring stays empty. 64-bit math: CAN values can be large.
+static int to_percent(int v, int lo, int hi)
 {
-    int n = adc_sensor_get_table_n();
+    if (hi == lo)
+        return 0;
+    int64_t pct = (int64_t)(v - (int64_t)lo) * 100 / ((int64_t)hi - lo);
+    if (pct < 0)   pct = 0;
+    if (pct > 100) pct = 100;
+    return (int)pct;
+}
 
-    *vmin = 0;
-    *vmax = 0;
-    for (int i = 0; i < n; i++) {
-        int mv, v;
-        if (!adc_sensor_get_point(i, &mv, &v))
-            continue;
-        if (i == 0 || v < *vmin) *vmin = v;
-        if (i == 0 || v > *vmax) *vmax = v;
-    }
+// Lit segments for a level in percent, rounded to the nearest one. Any level
+// above 0 % lights at least one segment, so an almost empty tank is not
+// shown as empty.
+static int lit_segments(int pct)
+{
+    int on = (pct * SEG_N + 50) / 100;
+    if (pct > 0 && on == 0)
+        on = 1;
+    return on;
 }
 
 // Writes a value with its unit, e.g. "33.0 L".
@@ -318,7 +336,7 @@ static void set_text(lv_obj_t *lbl, const char *txt)
         lv_label_set_text(lbl, txt);
 }
 
-// Colors of the percentage, of the warning and of the icon.
+// Colors of the big number, of the warning and of the icon.
 // The icon is a white PNG: the recolor style paints it with "icon".
 static void set_colors(uint32_t percent, uint32_t warn, uint32_t icon)
 {
@@ -354,72 +372,98 @@ static void display_tick(lv_timer_t *t)
         s_last_icon = icon;
     }
 
-    // Settings and sensor state.
+    // Settings and value.
     char unit[GAUGE_UNIT_MAX + 1];
     gauge_cfg_get_unit(unit, sizeof unit);
-    int  dec   = gauge_cfg_get_decimals();
-    int  v     = adc_sensor_get_value_x10();                // -1 until the first valid reading
-    bool fault = adc_sensor_get_fault() != ADC_FAULT_NONE;
-    bool valid = !fault && v >= 0;
-    if (valid)
-        s_last_valid = v;
+    int  dec      = gauge_cfg_get_decimals();
+    bool big_val  = gauge_cfg_get_main_value() == GAUGE_MAIN_VALUE;
+    int  pk_mode  = gauge_cfg_get_peak_mode();
 
-    // No valid value: sensor fault, or no reading yet after power on.
+    int              v     = 0;
+    gauge_in_state_t st    = gauge_input_read(&v);
+    bool             valid = (st == GAUGE_IN_OK);
+    bool             fault = (st == GAUGE_IN_SENSOR_FAULT || st == GAUGE_IN_NO_SIGNAL);
+    const char      *fault_txt = (st == GAUGE_IN_NO_SIGNAL) ? "NO SIGNAL" : "SENSOR FAULT";
+    if (valid) {
+        s_last_valid = v;
+        s_have_last  = true;
+    }
+
+    // No valid value: fault, or no value yet after power on.
     // With GAUGE_FAULT_LAST the normal screen is kept with the last valid value.
-    bool show_last = fault && gauge_cfg_get_fault_mode() == GAUGE_FAULT_LAST
-                     && s_last_valid >= 0;
+    bool show_last = fault && gauge_cfg_get_fault_mode() == GAUGE_FAULT_LAST && s_have_last;
     if (!valid && !show_last) {
         set_text(ui_LabelPercent, (fault && !blink_on) ? "" : "- - -");
         set_text(ui_LabelLiters, "");
-        set_text(ui_LabelWarn, fault ? "SENSOR FAULT" : "");
+        set_text(ui_LabelWarn, fault ? fault_txt : "");
         set_colors(COL_WHITE, COL_RED, fault ? COL_RED : COL_ICON);
-        show_ring(fault ? SEG_N : 0, blink_on ? COL_RED : COL_RED_DIM);
+        show_ring(fault ? SEG_N : 0, blink_on ? COL_RED : COL_RED_DIM, -1);
         return;
     }
     if (show_last)
         v = s_last_valid;
 
-    // Level in percent on the range of the calibration table, limited to 0..100.
-    int vmin, vmax;
-    table_range(&vmin, &vmax);
-    int pct = (vmax > vmin) ? (v - vmin) * 100 / (vmax - vmin) : 0;
-    if (pct < 0)   pct = 0;
-    if (pct > 100) pct = 100;
+    // Level in percent on the scale of the ring (see gauge_input_get_range()).
+    int lo, hi;
+    gauge_input_get_range(&lo, &hi);
+    int pct = to_percent(v, lo, hi);
 
-    // Color and warning from the alarms; the most severe alarm wins.
+    // Color and warning from the alarms; the most severe alarm wins. With the
+    // value as big number the gauge may show anything (temperature, pressure),
+    // so the warnings do not speak of a "level".
     uint8_t     flags = gauge_alarm_get_flags();
     uint32_t    col   = COL_GREEN;
     const char *warn  = "";
     bool        blink = false;
 
     if (flags & GAUGE_ALARM_FLAG_LOW_CRIT) {
-        col = COL_RED;    warn = "VERY LOW";      blink = true;
+        col = COL_RED;    warn = "VERY LOW";                       blink = true;
     } else if (flags & GAUGE_ALARM_FLAG_HIGH) {
-        col = COL_RED;    warn = "HIGH LEVEL";    blink = true;
+        col = COL_RED;    warn = big_val ? "HIGH" : "HIGH LEVEL";   blink = true;
     } else if (flags & GAUGE_ALARM_FLAG_LOW) {
-        col = COL_ORANGE; warn = "LOW LEVEL";
+        col = COL_ORANGE; warn = big_val ? "LOW" : "LOW LEVEL";
     }
     if (show_last)
-        warn = "SENSOR FAULT";                              // value shown, but not reliable
+        warn = fault_txt;                                   // value shown, but not reliable
 
-    // Texts.
-    char buf[24];
-    snprintf(buf, sizeof buf, "%d%%", pct);
-    set_text(ui_LabelPercent, buf);
-    format_value(buf, sizeof buf, v, dec, unit);
-    set_text(ui_LabelLiters, buf);
+    // Peak since power on, if the display has to show it.
+    int  pk      = 0;
+    int  pk_seg  = -1;                                      // segment of the peak, -1 = none
+    bool show_pk = false;
+    int  pk_min, pk_max;
+    if (pk_mode != GAUGE_PEAK_NONE && gauge_input_get_peaks(&pk_min, &pk_max)) {
+        pk      = (pk_mode == GAUGE_PEAK_MAX) ? pk_max : pk_min;
+        pk_seg  = lit_segments(to_percent(pk, lo, hi)) - 1;
+        show_pk = true;
+    }
+
+    // Texts. Big number: percentage (value below) or value (peak below, if any).
+    char val[24];
+    char buf[40];
+    format_value(val, sizeof val, v, dec, unit);
+    if (big_val) {
+        set_text(ui_LabelPercent, val);
+        if (show_pk) {
+            char pkv[24];
+            format_value(pkv, sizeof pkv, pk, dec, unit);
+            snprintf(buf, sizeof buf, "%s %s", pk_mode == GAUGE_PEAK_MAX ? "MAX" : "MIN", pkv);
+            set_text(ui_LabelLiters, buf);
+        } else {
+            set_text(ui_LabelLiters, "");
+        }
+    } else {
+        snprintf(buf, sizeof buf, "%d%%", pct);
+        set_text(ui_LabelPercent, buf);
+        set_text(ui_LabelLiters, val);
+    }
     set_text(ui_LabelWarn, warn);
 
-    // Percentage and icon take the alarm color only while an alarm is active.
+    // Big number and icon take the alarm color only while an alarm is active.
     bool alarm = (col != COL_GREEN);
     set_colors(alarm ? col : COL_WHITE, col, alarm ? col : COL_ICON);
 
-    // Lit segments, rounded to the nearest one. Any level above 0 % lights at
-    // least one segment, so an almost empty tank is not shown as empty.
-    int on = (pct * SEG_N + 50) / 100;
-    if (pct > 0 && on == 0)
-        on = 1;
-    show_ring(on, (blink && !blink_on) ? COL_RED_DIM : col);
+    // Lit segments and peak segment.
+    show_ring(lit_segments(pct), (blink && !blink_on) ? COL_RED_DIM : col, pk_seg);
 }
 
 /* ---------- Start ---------- */

@@ -117,6 +117,8 @@
 #define CANUPD_PAR_CAN_BITRATE      0x0A   /* bus speed in kbit/s (125, 250, 500, 1000), used from the next boot (saved at once) */
 #define CANUPD_PAR_BRIGHTNESS       0x0B   /* display backlight, percent (5..100), used at once, kept with PARAM_SAVE */
 #define CANUPD_PAR_ICON             0x0C   /* icon above the name, ID 0..GAUGE_ICON_COUNT-1, used at once, kept with PARAM_SAVE */
+#define CANUPD_PAR_MAIN_VALUE       0x0D   /* big number in the center: 0 = percent, 1 = value with its unit */
+#define CANUPD_PAR_PEAK_MODE        0x0E   /* peak shown on the display: 0 = none, 1 = highest, 2 = lowest */
 /* Display texts and options */
 #define CANUPD_PAR_NAME         0x05   /* name, text: 4 bytes per frame, index 0..2 (max 12) */
 #define CANUPD_PAR_UNIT         0x06   /* unit, text: 4 bytes, index 0 */
@@ -136,6 +138,22 @@
 #define CANUPD_PAR_ALARM_DELAY      0x23   /* delay, tenths of a second (0..600) */
 #define CANUPD_PAR_ALARM_STARTUP    0x24   /* seconds after power on with the alarms ignored (index 0) */
 
+/* Source of the value (gauge_input.h). Values are used at once, kept with PARAM_SAVE. */
+#define CANUPD_PAR_INPUT_SOURCE     0x40   /* 0 = 0-5 V sensor, 1 = signal of a CAN frame */
+#define CANUPD_PAR_INPUT_CAN_ID     0x41   /* CAN ID of the frame; bit 31 = 1 for a 29-bit (extended) ID */
+#define CANUPD_PAR_INPUT_LAYOUT     0x42   /* byte 0 = start bit (0..63, DBC numbering), byte 1 = length
+                                            * (1..32 bits), byte 2 = flags: bit 0 Motorola (big endian),
+                                            * bit 1 signed. A 16-bit value in data bytes 4-5 is
+                                            * start bit 32 for Intel, 39 for Motorola */
+#define CANUPD_PAR_INPUT_FACTOR     0x43   /* value = raw x factor + offset; the 4 bytes are a float (IEEE 754) */
+#define CANUPD_PAR_INPUT_OFFSET     0x44   /* float (IEEE 754), see above */
+#define CANUPD_PAR_INPUT_TIMEOUT    0x45   /* no frame for this time (ms, 50..10000) = "NO SIGNAL" */
+#define CANUPD_PAR_RING_MIN         0x46   /* CAN source: value of the empty ring, tenths of the unit (int32) */
+#define CANUPD_PAR_RING_MAX         0x47   /* CAN source: value of the full ring, tenths of the unit (int32) */
+#define CANUPD_PAR_PEAK             0x48   /* read: index 0 = lowest, 1 = highest value since power on,
+                                            * tenths of the unit (INVALID if no value yet).
+                                            * write (any value): forget the peaks */
+                                           
 /* PART_A flags: bit0 = running now, bit1 = starts at next boot, bit2 = valid image found */
 
 /* Reset reasons (DETAIL_A): why the board restarted the last time */

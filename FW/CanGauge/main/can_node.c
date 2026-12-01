@@ -16,13 +16,18 @@
  *               build date, git commit and the state of both OTA partitions.
  *   ACTIONS     reboot, identify (blink the display), rollback to the
  *               firmware stored in the other partition.
- *   SENSOR      sends the value of the sensor every 100 ms by default (not
+ *   SENSOR      sends the value of the gauge every 100 ms by default (not
  *               while an update is running): value, voltage at the connector,
- *               fault and alarm flags.
+ *               fault and alarm flags. The value comes from gauge_input: the
+ *               0-5 V sensor or a signal of another CAN frame.
+ *   INPUT       every frame received from the bus is also given to
+ *               gauge_input, which decodes the chosen CAN signal (any ID,
+ *               11 or 29 bits).
  *   PARAMETERS  the PC reads and writes the settings of the board: sensor
  *               filter, fault limits, calibration table, node ID, bus speed, texts of
- *               the display (name, unit, icon, decimals, fault mode), brightness,
- *               alarms and period of the sensor frame.
+ *               the display (name, unit, icon, decimals, fault mode, big number,
+ *               peak), brightness, alarms, period of the sensor frame, source of
+ *               the value and its CAN signal, peaks since power on.
  *   BUS CHECK   can_node_bus_ok() tells main.c whether the bus works, so a new
  *               firmware is confirmed only when it can be updated again.
  *
@@ -59,10 +64,12 @@
  *
  *   The sensor frame (0x500 + node) is different: it has no command byte,
  *   it always has 6 bytes:
- *     bytes 0-1  value x 10 (int16, e.g. 325 = 32.5)
+ *     bytes 0-1  value x 10 (int16, e.g. 325 = 32.5; limited to -3276.8 ... 3276.7,
+ *                -1 when there is no valid value)
  *     bytes 2-3  voltage at the connector, in millivolts (uint16)
- *     byte  4    flags: bit0 sensor fault, bit1 low alarm, bit2 high alarm,
- *                bit3 very low alarm (see gauge_alarm.h)
+ *     byte  4    flags: bit0 no valid value (sensor fault or no CAN signal),
+ *                bit1 low alarm, bit2 high alarm, bit3 very low alarm
+ *                (see gauge_alarm.h), bit4 no CAN signal
  *     byte  5    counter, grows at every frame
  *
  * Structure of the file
@@ -93,6 +100,7 @@
 #include "nvs.h"
 #include "gauge_cfg.h"          // name, unit, decimals, fault mode
 #include "gauge_alarm.h"        // alarms: threshold, hysteresis, delay
+#include "gauge_input.h"        // source of the value: 0-5 V sensor or CAN signal
 
 /* ---------- Configuration ---------- */
 
@@ -830,6 +838,18 @@ static uint32_t pack_point(int mv, int val_x10)
     return (uint32_t)(uint16_t)mv | ((uint32_t)(uint16_t)(int16_t)val_x10 << 16);
 }
 
+// The 4 bytes of a parameter hold a float (IEEE 754) for factor and offset.
+static uint32_t float_to_u32(float f)    { uint32_t u; memcpy(&u, &f, sizeof u); return u; }
+static float    u32_to_float(uint32_t u) { float f;    memcpy(&f, &u, sizeof f); return f; }
+
+// Layout of the CAN signal in 4 bytes: start bit, length, flags
+// (bit 0 Motorola, bit 1 signed), as described in can_update_proto.h.
+static uint32_t pack_layout(gauge_can_layout_t l)
+{
+    return (uint32_t)l.start_bit | ((uint32_t)l.length << 8) |
+           ((uint32_t)(l.motorola ? 1 : 0) << 16) | ((uint32_t)(l.is_signed ? 1 : 0) << 17);
+}
+
 // PARAM_READ: the PC asks for the current value of a parameter.
 static void on_param_read(const twai_message_t *m)
 {
@@ -912,6 +932,46 @@ static void on_param_read(const twai_message_t *m)
         break;
     case CANUPD_PAR_ICON:
         send_param_value(param, 0, (uint32_t)gauge_cfg_get_icon());
+        break;
+    case CANUPD_PAR_MAIN_VALUE:
+        send_param_value(param, 0, (uint32_t)gauge_cfg_get_main_value());
+        break;
+    case CANUPD_PAR_PEAK_MODE:
+        send_param_value(param, 0, (uint32_t)gauge_cfg_get_peak_mode());
+        break;
+    case CANUPD_PAR_INPUT_SOURCE:
+        send_param_value(param, 0, (uint32_t)gauge_input_get_source());
+        break;
+    case CANUPD_PAR_INPUT_CAN_ID: {
+        uint32_t id;
+        bool     ext;
+        gauge_input_get_can_id(&id, &ext);
+        send_param_value(param, 0, id | (ext ? 0x80000000u : 0));   // bit 31 = 29-bit ID
+        break;
+    }
+    case CANUPD_PAR_INPUT_LAYOUT:
+        send_param_value(param, 0, pack_layout(gauge_input_get_layout()));
+        break;
+    case CANUPD_PAR_INPUT_FACTOR:
+        send_param_value(param, 0, float_to_u32(gauge_input_get_factor()));
+        break;
+    case CANUPD_PAR_INPUT_OFFSET:
+        send_param_value(param, 0, float_to_u32(gauge_input_get_offset()));
+        break;
+    case CANUPD_PAR_INPUT_TIMEOUT:
+        send_param_value(param, 0, (uint32_t)gauge_input_get_timeout_ms());
+        break;
+    case CANUPD_PAR_RING_MIN:
+    case CANUPD_PAR_RING_MAX:
+        gauge_input_get_ring(&a, &b);
+        send_param_value(param, 0, (uint32_t)(int32_t)(param == CANUPD_PAR_RING_MIN ? a : b));
+        break;
+    case CANUPD_PAR_PEAK:
+        // Index 0 = lowest, 1 = highest. INVALID while there is no valid value yet.
+        if (index <= 1 && gauge_input_get_peaks(&a, &b))
+            send_param_value(param, index, (uint32_t)(int32_t)(index == 0 ? a : b));
+        else
+            send_param_ack(CANUPD_CMD_PARAM_READ, param, CANUPD_ST_INVALID);
         break;
     default:
         send_param_ack(CANUPD_CMD_PARAM_READ, param, CANUPD_ST_UNKNOWN);
@@ -1048,6 +1108,51 @@ static void on_param_write(const twai_message_t *m)
     case CANUPD_PAR_ICON:
         err = gauge_cfg_set_icon((int)value);                 // the display follows at once
         break;
+    case CANUPD_PAR_MAIN_VALUE:
+        err = gauge_cfg_set_main_value((int)value);
+        break;
+    case CANUPD_PAR_PEAK_MODE:
+        err = gauge_cfg_set_peak_mode((int)value);
+        break;
+    // Source of the value: the set functions check the ranges.
+    case CANUPD_PAR_INPUT_SOURCE:
+        err = gauge_input_set_source((int)value);
+        break;
+    case CANUPD_PAR_INPUT_CAN_ID:
+        // Bit 31 = 29-bit ID; bits 29 and 30 must be 0.
+        if (value & 0x60000000u)
+            err = ESP_ERR_INVALID_ARG;
+        else
+            err = gauge_input_set_can_id(value & 0x1FFFFFFFu, (value & 0x80000000u) != 0);
+        break;
+    case CANUPD_PAR_INPUT_LAYOUT: {
+        gauge_can_layout_t l = {
+            .start_bit = (uint8_t)(value & 0xFF),
+            .length    = (uint8_t)((value >> 8) & 0xFF),
+            .motorola  = (value >> 16) & 1u,
+            .is_signed = (value >> 17) & 1u,
+        };
+        err = gauge_input_set_layout(l);
+        break;
+    }
+    case CANUPD_PAR_INPUT_FACTOR:
+        err = gauge_input_set_factor(u32_to_float(value));
+        break;
+    case CANUPD_PAR_INPUT_OFFSET:
+        err = gauge_input_set_offset(u32_to_float(value));
+        break;
+    case CANUPD_PAR_INPUT_TIMEOUT:
+        err = gauge_input_set_timeout_ms((int)value);
+        break;
+    case CANUPD_PAR_RING_MIN:
+        gauge_input_set_ring_min((int32_t)value);
+        break;
+    case CANUPD_PAR_RING_MAX:
+        gauge_input_set_ring_max((int32_t)value);
+        break;
+    case CANUPD_PAR_PEAK:
+        gauge_input_reset_peaks();                            // the value is not used
+        break;
     default:
         send_param_ack(CANUPD_CMD_PARAM_WRITE, param, CANUPD_ST_UNKNOWN);
         return;
@@ -1057,7 +1162,8 @@ static void on_param_write(const twai_message_t *m)
                    err == ESP_OK ? CANUPD_ST_OK : CANUPD_ST_INVALID);
 }
 
-// PARAM_SAVE: writes sensor settings, gauge texts and alarms in the permanent memory (NVS).
+// PARAM_SAVE: writes sensor settings, gauge texts, alarms and source of the
+// value in the permanent memory (NVS).
 static void on_param_save(void)
 {
     if (s_upd.state != UPD_IDLE) {
@@ -1069,6 +1175,8 @@ static void on_param_save(void)
         e = gauge_cfg_save();
     if (e == ESP_OK)
         e = gauge_alarm_save();
+    if (e == ESP_OK)
+        e = gauge_input_save();
     send_param_ack(CANUPD_CMD_PARAM_SAVE, 0, e == ESP_OK ? CANUPD_ST_OK : CANUPD_ST_FLASH);
 }
 
@@ -1086,44 +1194,60 @@ static void on_param_reset(void)
         e = gauge_cfg_reset_defaults();
     if (e == ESP_OK)
         e = gauge_alarm_reset_defaults();
+    if (e == ESP_OK)
+        e = gauge_input_reset_defaults();
     board_set_brightness(gauge_cfg_get_brightness());         // factory brightness, at once
     send_param_ack(CANUPD_CMD_PARAM_RESET, 0, e == ESP_OK ? CANUPD_ST_OK : CANUPD_ST_FLASH);
 }
 
 /* ---------- Sensor value (periodic data frame) ---------- */
 
-// Sends the value of the sensor, every period (100 ms by default).
-//   byte 0-1: value in tenths of the unit (200 = 20.0 L), int16, little endian
+// Sends the value of the gauge, every period (100 ms by default).
+//   byte 0-1: value in tenths of the unit (200 = 20.0 L), int16, little endian;
+//             limited to -32768 ... 32767; -1 when there is no valid value
+//             (a valid value can be negative too: the flags tell the difference)
 //   byte 2-3: voltage at the connector in millivolts, uint16, little endian
-//   byte 4  : flags: bit0 = sensor fault, bit1 = low alarm, bit2 = high alarm,
-//             bit3 = very low alarm (see gauge_alarm.h)
+//             (always the 0-5 V input, also when the value comes from CAN)
+//   byte 4  : flags: bit0 = no valid value (sensor fault or no CAN signal),
+//             bit1 = low alarm, bit2 = high alarm, bit3 = very low alarm
+//             (see gauge_alarm.h), bit4 = no CAN signal
 //   byte 5  : counter 0..255, it grows at every frame (shows that the board is alive)
 //
-// The alarms are checked here, with the same value that is sent. While the
-// sensor is in fault, or has no valid value yet, all the alarms are off.
+// The alarms and the peaks are updated here, with the same value that is
+// sent. While there is no valid value all the alarms are off.
 static void send_sensor_value(void)
 {
     static uint8_t counter = 0;
 
-    int value = adc_sensor_get_value_x10();         // -1 until the first valid reading
-    int mv    = adc_sensor_get_mv();                // -1 until the first reading
+    int              value = 0;
+    gauge_in_state_t st    = gauge_input_read(&value);
+    bool             valid = (st == GAUGE_IN_OK);
+
+    int mv = adc_sensor_get_mv();                   // -1 until the first reading
     if (mv < 0) mv = 0;
     if (mv > 65535) mv = 65535;
 
-    // Check the alarms with the last value (every 100 ms, like this frame).
-    bool fault = (adc_sensor_get_fault() != ADC_FAULT_NONE);
-    gauge_alarm_update(value, !fault && value >= 0);
+    // Check the alarms and the peaks with the last value (every period, like this frame).
+    gauge_alarm_update(value, valid);
+    gauge_input_track_peaks();
 
     uint8_t flags = 0;
-    if (fault)
-        flags |= 0x01;                              // bit 0: sensor fault
+    if (st == GAUGE_IN_SENSOR_FAULT || st == GAUGE_IN_NO_SIGNAL)
+        flags |= 0x01;                              // bit 0: no valid value
+    if (st == GAUGE_IN_NO_SIGNAL)
+        flags |= 0x10;                              // bit 4: the CAN signal is missing
     flags |= gauge_alarm_get_flags();               // bit 1 low, bit 2 high, bit 3 very low
+
+    // The frame has 16 bits for the value: larger values are limited.
+    int v16 = valid ? value : -1;
+    if (v16 >  32767) v16 =  32767;
+    if (v16 < -32768) v16 = -32768;
 
     twai_message_t m = {0};
     m.identifier = CANUPD_ID_SENSOR(NODE_ID);
     m.data_length_code = 6;
-    m.data[0] = (uint8_t)(value & 0xFF);
-    m.data[1] = (uint8_t)((value >> 8) & 0xFF);
+    m.data[0] = (uint8_t)(v16 & 0xFF);
+    m.data[1] = (uint8_t)((v16 >> 8) & 0xFF);
     m.data[2] = (uint8_t)(mv & 0xFF);
     m.data[3] = (uint8_t)((mv >> 8) & 0xFF);
     m.data[4] = flags;
@@ -1175,10 +1299,14 @@ static void can_task(void *arg)
     int64_t last_sensor = 0;            // time of the last sensor frame
 
     while (1) {
-        // Wait up to 10 ms for a frame; only standard data frames are used.
+        // Wait up to 10 ms for a frame. Every frame goes to gauge_input (the
+        // value of the gauge may come from any ID, 11 or 29 bits); only
+        // standard data frames can be commands for this node.
         twai_message_t rx;
-        if (receive_frame(&rx, pdMS_TO_TICKS(10)) == ESP_OK &&
-            !rx.extd && !rx.rtr && rx.data_length_code >= 1) {
+        bool got = (receive_frame(&rx, pdMS_TO_TICKS(10)) == ESP_OK);
+        if (got)
+            gauge_input_on_frame(&rx);
+        if (got && !rx.extd && !rx.rtr && rx.data_length_code >= 1) {
 
             if (rx.identifier == CANUPD_ID_DATA(NODE_ID)) {
                 // File data
@@ -1247,6 +1375,7 @@ void can_node_start(void)
     load_network_settings();  // node ID and bus speed from the permanent memory
     gauge_cfg_start();        // name, unit, decimals, fault mode from the permanent memory
     gauge_alarm_start();      // alarm settings from the permanent memory
+    gauge_input_start();      // source of the value and CAN signal from the permanent memory
 
     twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_GPIO, CAN_RX_GPIO, TWAI_MODE_NORMAL);
     g.rx_queue_len = 64;      // a block is 32 frames sent back to back: bigger queue

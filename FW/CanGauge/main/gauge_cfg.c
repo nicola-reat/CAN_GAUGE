@@ -22,6 +22,8 @@ static char s_unit[GAUGE_UNIT_MAX + 1] = GAUGE_DEF_UNIT;
 static int  s_icon       = GAUGE_DEF_ICON;
 static int  s_decimals   = GAUGE_DEF_DECIMALS;
 static int  s_fault_mode = GAUGE_DEF_FAULT_MODE;
+static int  s_main_value = GAUGE_DEF_MAIN_VALUE;
+static int  s_peak_mode  = GAUGE_DEF_PEAK_MODE;
 static int  s_brightness = GAUGE_DEF_BRIGHTNESS;
 static int  s_period_ms  = GAUGE_DEF_PERIOD_MS;
 
@@ -65,6 +67,8 @@ void gauge_cfg_get_unit(char *out, size_t n)
 int gauge_cfg_get_icon(void)       { return s_icon; }
 int gauge_cfg_get_decimals(void)   { return s_decimals; }
 int gauge_cfg_get_fault_mode(void) { return s_fault_mode; }
+int gauge_cfg_get_main_value(void) { return s_main_value; }
+int gauge_cfg_get_peak_mode(void)  { return s_peak_mode; }
 int gauge_cfg_get_brightness(void) { return s_brightness; }
 int gauge_cfg_get_period_ms(void)  { return s_period_ms; }
 
@@ -117,6 +121,22 @@ esp_err_t gauge_cfg_set_fault_mode(int m)
     return ESP_OK;
 }
 
+// Big number in the center: the level in percent or the value with its unit.
+esp_err_t gauge_cfg_set_main_value(int m)
+{
+    if (m != GAUGE_MAIN_PERCENT && m != GAUGE_MAIN_VALUE) return ESP_ERR_INVALID_ARG;
+    s_main_value = m;
+    return ESP_OK;
+}
+
+// Peak shown on the display: none, the highest or the lowest value since power on.
+esp_err_t gauge_cfg_set_peak_mode(int m)
+{
+    if (m != GAUGE_PEAK_NONE && m != GAUGE_PEAK_MAX && m != GAUGE_PEAK_MIN) return ESP_ERR_INVALID_ARG;
+    s_peak_mode = m;
+    return ESP_OK;
+}
+
 // Backlight of the display, GAUGE_BRIGHTNESS_MIN..GAUGE_BRIGHTNESS_MAX percent.
 // Only the value is stored here: main.c applies it to the backlight.
 esp_err_t gauge_cfg_set_brightness(int pct)
@@ -137,7 +157,8 @@ esp_err_t gauge_cfg_set_period_ms(int ms)
 /* ---------- Permanent memory (NVS) ---------- */
 
 // Reads the saved values. Anything missing or not valid leaves the default.
-// Keys of the namespace: "name", "unit", "icon", "dec", "fmode", "bl" (brightness), "per".
+// Keys of the namespace: "name", "unit", "icon", "dec", "fmode", "main" (big
+// number), "peak" (peak mode), "bl" (brightness), "per".
 static void load_settings(void)
 {
     nvs_handle_t h;
@@ -161,6 +182,10 @@ static void load_settings(void)
         gauge_cfg_set_decimals(v);
     if (nvs_get_u8(h, "fmode", &v) == ESP_OK)
         gauge_cfg_set_fault_mode(v);
+    if (nvs_get_u8(h, "main", &v) == ESP_OK)
+        gauge_cfg_set_main_value(v);
+    if (nvs_get_u8(h, "peak", &v) == ESP_OK)
+        gauge_cfg_set_peak_mode(v);
     if (nvs_get_u8(h, "bl", &v) == ESP_OK)
         gauge_cfg_set_brightness(v);
 
@@ -169,8 +194,8 @@ static void load_settings(void)
         gauge_cfg_set_period_ms(per);
 
     nvs_close(h);
-    ESP_LOGI(TAG, "Loaded: name '%s', unit '%s', icon %d, %d decimals, fault mode %d, brightness %d %%, period %d ms",
-             s_name, s_unit, s_icon, s_decimals, s_fault_mode, s_brightness, s_period_ms);
+    ESP_LOGI(TAG, "Loaded: name '%s', unit '%s', icon %d, %d decimals, fault mode %d, main value %d, peak %d, brightness %d %%, period %d ms",
+             s_name, s_unit, s_icon, s_decimals, s_fault_mode, s_main_value, s_peak_mode, s_brightness, s_period_ms);
 }
 
 // Starts the NVS (if not started yet) and loads the saved values.
@@ -204,6 +229,8 @@ esp_err_t gauge_cfg_save(void)
     if (e == ESP_OK) e = nvs_set_u8(h, "icon", (uint8_t)s_icon);
     if (e == ESP_OK) e = nvs_set_u8(h, "dec", (uint8_t)s_decimals);
     if (e == ESP_OK) e = nvs_set_u8(h, "fmode", (uint8_t)s_fault_mode);
+    if (e == ESP_OK) e = nvs_set_u8(h, "main", (uint8_t)s_main_value);
+    if (e == ESP_OK) e = nvs_set_u8(h, "peak", (uint8_t)s_peak_mode);
     if (e == ESP_OK) e = nvs_set_u8(h, "bl", (uint8_t)s_brightness);
     if (e == ESP_OK) e = nvs_set_u16(h, "per", (uint16_t)s_period_ms);
     if (e == ESP_OK) e = nvs_commit(h);
@@ -220,6 +247,8 @@ esp_err_t gauge_cfg_reset_defaults(void)
     gauge_cfg_set_icon(GAUGE_DEF_ICON);
     gauge_cfg_set_decimals(GAUGE_DEF_DECIMALS);
     gauge_cfg_set_fault_mode(GAUGE_DEF_FAULT_MODE);
+    gauge_cfg_set_main_value(GAUGE_DEF_MAIN_VALUE);
+    gauge_cfg_set_peak_mode(GAUGE_DEF_PEAK_MODE);
     gauge_cfg_set_brightness(GAUGE_DEF_BRIGHTNESS);
     gauge_cfg_set_period_ms(GAUGE_DEF_PERIOD_MS);
 
